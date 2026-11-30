@@ -155,3 +155,105 @@ The tests that use it, in `packages/grzctl/tests/test_vst_pseudonyms.py`:
 - `test_an_unreported_vorgangsnummer_is_not_found_at_the_test_server`: a Vorgangsnummer nobody reported answers 404, and nothing is stored.
 
 `test_a_recorded_answer_of_the_test_server_is_stored` in the same file needs `test_fixtures.vst` instead: it replays the recorded answers through `fetch_psn` without network access.
+
+## Running the live tests, step by step
+
+The live tests call the real RKI test server.
+Most of the work is getting there: the server answers only IP addresses the RKI has whitelisted.
+Go through the steps in order; each one has a check, so a failure shows up where it happens.
+
+### 1. Find the address your requests leave from
+
+Run this on the host that will run the tests:
+
+```bash
+curl -s https://api.ipify.org; echo
+```
+
+If your site sends outgoing traffic through a proxy, ask for that proxy and check what address it leaves from:
+
+```bash
+curl -s -x http://<proxy-host>:<port> https://api.ipify.org; echo
+```
+
+Use the proxy's IP address if its name does not resolve on your host (`getent hosts <proxy-host>` prints nothing).
+The address the RKI sees is the one this command prints, not the address of your host.
+
+### 2. Have that address whitelisted
+
+Send the address from step 1 to the RKI Vertrauensstelle, as the test handout describes, and wait for their confirmation.
+Then check that the test server answers:
+
+```bash
+curl -sv -o /dev/null --max-time 10 https://vst-genom-test.rki.de/ 2>&1 | grep -E "Trying|Connected|CONNECT|HTTP/|refused|timed out"
+```
+
+Any HTTP status from the server means you are through; `403 Forbidden` on `/` is normal, since `/` is no API path.
+`Connection refused` means the address is not whitelisted (yet).
+Through a proxy, set the proxy variables of step 3 first; the output then also shows `200 Connection established` from the proxy.
+
+### 3. Set the proxy variables, if you use a proxy
+
+```bash
+export HTTPS_PROXY=http://<proxy-host>:<port>
+export https_proxy=$HTTPS_PROXY
+```
+
+Set both spellings: tools differ in which one they read.
+tox passes both to the tests.
+Look out for proxy settings that a shell profile or a conda environment sets on its own (`env | grep -i proxy`): a proxy valid on another host fails with `Failed to resolve`.
+
+### 4. Write the configuration
+
+Add `test_fixtures.vst_server` to the grzctl configuration, `~/.config/grzctl/config.yaml`, or to a separate file named by `GRZCTL_TEST_CONFIG`; see [`test_fixtures.vst_server`](#test_fixturesvst_server) for the keys and where the handout lists their values.
+A filled-in section looks like this, with the handout's values in place of the placeholders:
+
+```yaml
+test_fixtures:
+  vst_server:
+    base_url: "https://vst-genom-test.rki.de"
+    le_telematik_id: "<handout: Telematik-ID für LE in Phase 0>"
+    submitter_id: "<handout: Teilnehmer-ID für LE in Phase 0>"
+    data_node_telematik_id: "<handout: Telematik-ID für KDK/GRZ>"
+    data_node_id: "<handout: Teilnehmer-ID für KDK/GRZ>"
+    kvnr: "<a KVNR from the test range, interface description 8.2>"
+    an: "<a made-up Arbeitsnummer>"
+```
+
+Add `test_fixtures.vst` as well if you have a recorded exchange; the live tests do not need it.
+
+### 5. Run the tests
+
+From the root of the repository, in the shell where the variables of step 3 are set:
+
+```bash
+tox -e 3.13 -- --vst-live
+```
+
+Each live test runs once per database backend.
+Look for these lines in the result, or add `-rs` to list skipped tests with their reason:
+
+```text
+test_fetch_psn_from_the_test_server PASSED
+test_a_vorgangsnummer_is_redeemed_once_at_the_test_server PASSED
+test_an_unreported_vorgangsnummer_is_not_found_at_the_test_server PASSED
+```
+
+To run only the live tests, faster and with readable output:
+
+```bash
+tox -e 3.13 -- packages/grzctl/tests/test_vst_pseudonyms.py -m vst_live --vst-live -n0 -v
+```
+
+### When it fails
+
+| Message                                                   | Cause                                                                            | Fix |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------- | --- |
+| `skipped: calls the RKI VST test server; pass --vst-live` | The option is missing.                                                           | Add `--vst-live` after `--`. |
+| `--vst-live needs a test_fixtures.vst_server section`     | The configuration has no such section, or the tests read another file.           | Check step 4, and `GRZCTL_TEST_CONFIG`. |
+| `Connection refused`                                      | The RKI does not accept the address the requests leave from.                     | Steps 1 and 2; with a proxy, check that the variables of step 3 are set. |
+| `ProxyError ... Failed to resolve '<name>'`               | A proxy variable names a host that does not resolve here.                        | Use the proxy's IP address, step 3. |
+| `timed out`                                               | No route out: a firewall, or a proxy is needed.                                  | Step 1; ask your network administrators. |
+| HTTP 401                                                  | The VST rejects the signature, most often for the clock: it allows 10 s of skew. | The tests synchronise with the server's clock; check that the host clock is not far off. |
+| HTTP 403 `Sender is not registered`                       | The Telematik-ID or TID is not one the test server knows.                        | Compare step 4 with the handout. |
+| `migrate answered HTTP 400`                               | The server rejected the reported data.                                           | Check `kvnr` (test range) and the TIDs against the handout. |
