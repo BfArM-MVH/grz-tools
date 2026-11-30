@@ -254,6 +254,8 @@ uv_sync_flags = ["--package", "{env:GRZ_TOX_PACKAGE:grz-tools}"]
 commands = [["pytest", { replace = "posargs", default = [], extend = true }]]
 # isolate Cargo build directories per tox environment, otherwise Cargo caches the compiled Rust extension (and then we end up with mismatches between ABI versions).
 setenv = { UV_REINSTALL_PACKAGE = "grz-check", CARGO_TARGET_DIR = "{work_dir}/cargo_target_{env_name}" }
+# Points the tests that need recorded RKI data at a grzctl config file holding it; see packages/grzctl/docs/test-fixtures.md.
+pass_env = ["GRZCTL_TEST_CONFIG"]
 
 [tool.tox.env."format-check"]
 runner = "uv-venv-lock-runner"
@@ -280,6 +282,11 @@ packages = "grz_cli,grzctl,grz_pydantic_models,grz_db,grz_common"
 
 [[tool.mypy.overrides]]
 module = "crypt4gh.*"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# Ships no type information.
+module = "asn1crypto.*"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
