@@ -6,6 +6,7 @@ from operator import itemgetter
 from pathlib import Path
 from textwrap import dedent
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import grzctl.cli
 import pytest
@@ -14,7 +15,7 @@ from click.testing import CliRunner
 from grz_db.models.submission import Submission
 from grz_pydantic_models.submission.metadata import GrzSubmissionMetadata, SubmissionType
 from grz_pydantic_models_testing.example_metadata import grzctl as grzctl_metadata
-from grzctl.commands.report import date_to_quarter_year
+from grzctl.commands.report import MONITORING_TIME_ZONE, date_to_quarter_year
 from grzctl.models.config import GrzctlConfig
 
 TEST_METADATA_PATH = importlib.resources.files(grzctl_metadata).joinpath("metadata.json")
@@ -614,13 +615,24 @@ def test_quarterly_qc_includes_passing_submission_with_deviation(migrated_databa
     assert overview_rows[0][10] == "0"  # number_of_failed_qcs
 
 
+def _today_in_a_month_that_lasts() -> date:
+    """Today in the time zone of the monitoring report's months, unless the month is about to end.
+
+    The database and the command take their timestamps from the wall clock, so a test that runs across
+    a month's end cannot pass and is skipped instead.
+    """
+    now = datetime.now(ZoneInfo(MONITORING_TIME_ZONE))
+    if (now + timedelta(minutes=5)).month != now.month:
+        pytest.skip("the month ends within five minutes")
+    return now.date()
+
+
 def test_monitoring(migrated_database_config_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """The monitoring report counts cases per LE and sends them to the intake."""
     runner = CliRunner()
     cli = grzctl.cli.build_cli()
     common = ["--config", str(migrated_database_config_path)]
-    # grzctl compares the UTC timestamps of the database with month ends in UTC
-    today = datetime.now(UTC).date()
+    today = _today_in_a_month_that_lasts()
     last_month = today.replace(day=1) - timedelta(days=1)
 
     metadata_raw = json.loads(TEST_METADATA_PATH.read_text())
@@ -662,16 +674,20 @@ def test_monitoring(migrated_database_config_path: Path, tmp_path: Path, monkeyp
             result = runner.invoke(cli, [*common, *args])
             assert result.exit_code == 0, result.output
 
-    # upload timing as ``grzctl download`` records it: the ~1 MB submission in 1 s, the rejected one in 4 s
-    finished = datetime.now(UTC).replace(microsecond=0)
-    for sid, seconds in ((submission_id, 1), (rejected_id, 4)):
-        for key, value in (
-            ("upload_started_at", (finished - timedelta(seconds=seconds)).isoformat()),
-            ("upload_finished_at", finished.isoformat()),
-            ("upload_resumed", "no"),
-        ):
+    def modify(sid: str, **columns: str) -> None:
+        for key, value in columns.items():
             result = runner.invoke(cli, [*common, "db", "submission", "modify", sid, key, value])
             assert result.exit_code == 0, result.output
+
+    def upload(sid: str, finished: datetime, seconds: int, **columns: str) -> None:
+        """Record an upload of *seconds* that ended at *finished*, as ``grzctl download`` does."""
+        started = finished - timedelta(seconds=seconds)
+        modify(sid, upload_started_at=started.isoformat(), upload_finished_at=finished.isoformat(), **columns)
+
+    # the ~1 MB submission was uploaded in 1 s, the rejected one in 4 s
+    finished = datetime.now(UTC).replace(microsecond=0)
+    upload(submission_id, finished, 1, upload_resumed="no")
+    upload(rejected_id, finished, 4, upload_resumed="no")
 
     # without a URL the report is printed: the month before and the running month, so that a month
     # keeps collecting what is recorded late; the configured LE without submissions gets a zero row
@@ -762,8 +778,7 @@ def test_monitoring(migrated_database_config_path: Path, tmp_path: Path, monkeyp
     assert "no JSON object" in result.output
 
     # a resumed upload has no known duration, so it is left out of the timed uploads and the speed statistics
-    result = runner.invoke(cli, [*common, "db", "submission", "modify", rejected_id, "upload_resumed", "yes"])
-    assert result.exit_code == 0, result.output
+    modify(rejected_id, upload_resumed="yes")
     result = runner.invoke(cli, [*common, "report", "monitoring"], catch_exceptions=False)
     assert result.exit_code == 0, result.output
     [_, present] = json.loads(result.stdout)[1]["rows"]
@@ -772,14 +787,7 @@ def test_monitoring(migrated_database_config_path: Path, tmp_path: Path, monkeyp
 
     # an upload that finished last month, recorded only now (downloaded late): today's run still
     # sends last month, so the upload counts in the month it happened; the running month's sums include it
-    upload_end = datetime.combine(last_month.replace(day=15), time(12), UTC)
-    for key, value in (
-        ("upload_started_at", (upload_end - timedelta(seconds=4)).isoformat()),
-        ("upload_finished_at", upload_end.isoformat()),
-        ("upload_resumed", "no"),
-    ):
-        result = runner.invoke(cli, [*common, "db", "submission", "modify", rejected_id, key, value])
-        assert result.exit_code == 0, result.output
+    upload(rejected_id, datetime.combine(last_month.replace(day=15), time(12), UTC), 4, upload_resumed="no")
     result = runner.invoke(cli, [*common, "report", "monitoring"], catch_exceptions=False)
     assert result.exit_code == 0, result.output
     [before, payload] = json.loads(result.stdout)
@@ -792,8 +800,20 @@ def test_monitoring(migrated_database_config_path: Path, tmp_path: Path, monkeyp
         "upload_speed_max_mb_per_s": 0.25,
         "upload_speed_sd_mb_per_s": 0.0,
     }
-    assert before["rows"][1] == {"submitter_id": present["submitter_id"], **zero, **late}
+    # the end of the upload places the submission too, ahead of the stored upload date (still today's)
+    assert before["rows"][1] == {"submitter_id": present["submitter_id"], **zero, "submissions": 1, **late}
     assert (payload["rows"][1]["timed_uploads"], payload["rows"][1]["upload_speed_median_mb_per_s"]) == (2, 1.0)
+
+    # the months end at midnight in Germany, not in UTC: at 23:30 UTC of a month's last day the next
+    # month has begun there, so that upload belongs to the running month, whatever date UTC had
+    upload_end = datetime.combine(today.replace(day=1), time(), UTC) - timedelta(minutes=30)
+    upload(rejected_id, upload_end, 4, submission_uploaded_date=last_month.isoformat())
+    result = runner.invoke(cli, [*common, "report", "monitoring"], catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    [before, payload] = json.loads(result.stdout)
+    assert before["rows"] == [{"submitter_id": "000000000", **zero, **no_speed}]
+    assert (payload["rows"][1]["submissions"], payload["rows"][1]["timed_uploads"]) == (3, 2)
+    assert payload["rows"][1]["upload_speed_median_mb_per_s"] == 0.63
 
     engine = sqlalchemy.create_engine(GrzctlConfig.from_path(migrated_database_config_path).db.database_url)
 
