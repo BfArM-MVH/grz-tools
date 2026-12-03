@@ -86,7 +86,7 @@ Making the CMS signature, the `Authorization: Custom <token>` header and the HTT
 ## Tests
 
 The tests of this package use made-up values only.
-Checks of the models against an exchange recorded with the test server need its test Vorgangsnummern, which are not kept in the repository; those tests are part of grzctl.
+Checks of the models against an exchange recorded with the test server need its test Vorgangsnummern, which are not kept in the repository; those tests are part of grzctl and read the exchange from its configuration, see [Test fixtures in the grzctl configuration](../../grzctl/docs/test-fixtures.md).
 
 ## Observed behaviour of the test server
 
