@@ -1772,7 +1772,8 @@ def test_change_request_raw_content_unrecognized_bytes_fail(migrated_database_co
         ],
     )
     assert result.exit_code != 0
-    assert "not a recognized attachment" in result.stderr
+    # rich wraps the message, and the length of the temporary path decides where
+    assert "not a recognized attachment" in " ".join(result.stderr.split())
 
 
 def test_change_request_raw_content_type_from_content_not_extension(

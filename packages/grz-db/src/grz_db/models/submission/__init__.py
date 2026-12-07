@@ -39,6 +39,7 @@ from grz_pydantic_models.submission.metadata import (
     is_redacted_local_case_id,
 )
 from grz_pydantic_models.submission.metadata.v1 import Donor as MetadataDonor
+from grz_pydantic_models.submission.metadata.v1 import FileType
 from pydantic import ConfigDict, field_serializer, field_validator, model_validator
 from sqlalchemy import JSON, BigInteger, Column, ColumnElement, Enum
 from sqlalchemy import func as sqlfn
@@ -57,6 +58,7 @@ from ...errors import (
     CaseHasLinkedSubmissionsError,
     CaseNotFoundError,
     DuplicateCaseError,
+    DuplicateInitialFilesError,
     DuplicateInitialSubmissionError,
     DuplicatePsnError,
     DuplicateSubmissionError,
@@ -962,6 +964,70 @@ class Donor(SQLModel, table=True):
                 else None,
             )
         )
+
+
+class SubmissionFile(SQLModel, table=True):
+    """A file listed in a submission's metadata, with its checksum.
+
+    Lets a new initial submission be checked for files that another initial submission already
+    carries, see :meth:`SubmissionDb.assert_no_shared_index_files`. The rows are derived from
+    ``submissions.submission_metadata`` and replaced whenever that changes. The case is not
+    stored here: it is ``submissions.case_id``, one join away.
+    """
+
+    __tablename__ = "submission_files"
+    __table_args__ = {"extend_existing": True}
+
+    id: int | None = Field(default=None, primary_key=True)
+    submission_id: str = Field(foreign_key="submissions.id", index=True)
+    # "index" for the index donor, as in the donors table
+    donor_pseudonym: str
+    file_path: str
+    file_type: str
+    # lower case, so that the same checksum always compares equal
+    file_checksum: str = Field(index=True)
+
+    @classmethod
+    def from_metadata_dict(cls, submission_id: str, metadata: dict[str, Any]) -> list[Self]:
+        """All files a metadata document lists, one row each.
+
+        Reads the plain dict rather than :class:`GrzSubmissionMetadata`, since that is what
+        ``submissions.submission_metadata`` stores.
+
+        :param submission_id: Submission the files belong to.
+        :param metadata: Metadata document, redacted or not.
+        :returns: One row per listed file.
+        """
+        rows = []
+        for donor in metadata.get("donors") or []:
+            pseudonym = "index" if donor.get("relation") == Relation.index_.value else donor.get("donorPseudonym")
+            for lab_datum in donor.get("labData") or []:
+                for file in (lab_datum.get("sequenceData") or {}).get("files") or []:
+                    rows.append(
+                        cls(
+                            submission_id=submission_id,
+                            donor_pseudonym=pseudonym,
+                            file_path=file["filePath"],
+                            file_type=file["fileType"],
+                            file_checksum=file["fileChecksum"].lower(),
+                        )
+                    )
+        return rows
+
+
+def identifying_index_file_checksums(metadata: GrzSubmissionMetadata) -> set[str]:
+    """Checksums of the index donor's files that identify the patient.
+
+    BED files are left out: a lab sends the same target regions for every patient of a kit.
+
+    :param metadata: Parsed submission metadata.
+    :returns: Lower-case checksums.
+    """
+    return {
+        file.file_checksum
+        for file in SubmissionFile.from_metadata_dict(metadata.submission_id, metadata.get_raw_dict())
+        if file.donor_pseudonym == "index" and file.file_type != FileType.bed.value
+    }
 
 
 class DetailedQCResult(SQLModel, table=True):
@@ -2192,6 +2258,66 @@ class SubmissionDb:
                 # another submission holds the slot, so this one cannot pass basic QC
                 raise DuplicateInitialSubmissionError(case_id, qc_passed_initial_submission.id)
 
+    def assert_no_shared_index_files(self, metadata: GrzSubmissionMetadata) -> None:
+        """Check whether this initial submission's index donor files were already sent in another initial submission.
+
+        The case key does not catch a patient sent twice under different local case IDs, the
+        files do. Only the index donor's files count, as two affected siblings can share their
+        parents' data, and BED files are left out, see :func:`identifying_index_file_checksums`.
+
+        Only other ``initial`` submissions that passed basic QC count, the same rule as for the
+        case key: a failed upload that is sent again carries the same files.
+
+        Reads the checksums from *metadata*, so this submission's own files need not be stored
+        yet.
+
+        :param metadata: Parsed metadata of the submission about to be validated.
+        :raises DuplicateInitialFilesError: if another QC-passed ``initial`` submission lists one
+            of the index donor's files.
+        """
+        if metadata.submission.submission_type != SubmissionType.initial:
+            return
+        checksums = identifying_index_file_checksums(metadata)
+        if not checksums:
+            return
+
+        submission_id = metadata.submission_id
+        with self.transaction() as session:
+            matches = session.exec(
+                select(SubmissionFile.submission_id, SubmissionFile.file_checksum)
+                .join(Submission, Submission.id == SubmissionFile.submission_id)  # type: ignore[arg-type]
+                .where(
+                    SubmissionFile.file_checksum.in_(checksums),  # type: ignore[attr-defined]
+                    SubmissionFile.donor_pseudonym == "index",
+                    SubmissionFile.file_type != FileType.bed.value,
+                    Submission.id != submission_id,
+                    Submission.submission_type == SubmissionType.initial,
+                    Submission.basic_qc_passed.is_(True),  # type: ignore[union-attr]
+                )
+            ).all()
+        if matches:
+            raise DuplicateInitialFilesError(
+                submission_id,
+                [other_id for other_id, _ in matches],
+                [checksum for _, checksum in matches],
+            )
+
+    def replace_submission_files(
+        self, submission_id: str, metadata: dict[str, Any], session: Session | None = None
+    ) -> None:
+        """Replace the stored files of a submission with those *metadata* lists.
+
+        :param submission_id: Submission to store the files for.
+        :param metadata: Metadata document, as stored in ``submissions.submission_metadata``.
+        :param session: Transaction to join; a fresh one is opened and committed when absent.
+        """
+        with self.transaction(session) as active_session:
+            active_session.execute(
+                sa.delete(SubmissionFile).where(SubmissionFile.submission_id == submission_id)  # type: ignore[arg-type]
+            )
+            active_session.add_all(SubmissionFile.from_metadata_dict(submission_id, metadata))
+            active_session.flush()
+
     def list_submissions(
         self,
         limit: int | None,
@@ -2597,6 +2723,9 @@ class SubmissionDb:
                 )
             for field_diff in changes.fields.pending:
                 self.modify_submission(submission_id, field_diff.key, field_diff.diff.after, session=session)
+                # the files are derived from the metadata, so they change with it
+                if field_diff.key == "submission_metadata":
+                    self.replace_submission_files(submission_id, field_diff.diff.after or {}, session=session)
             # added/updated diffs carry a non-None `after`, deleted a non-None `before`,
             # by construction in Diff.classify
             for donor_diff in changes.donors.added:

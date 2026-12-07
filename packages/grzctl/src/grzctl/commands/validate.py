@@ -41,6 +41,7 @@ def _check_duplicate_initial(db: "SubmissionDb", metadata: GrzSubmissionMetadata
         local_case_id=submission.local_case_id,
         submission_type=submission.submission_type,
     )
+    db.assert_no_shared_index_files(metadata)
 
 
 def _warn_on_duplicate_initial(configuration: GrzctlConfig, metadata: GrzSubmissionMetadata) -> None:
@@ -138,6 +139,8 @@ def validate(  # noqa: PLR0913, PLR0917
 
         if update_db:
             try:
+                # asked again, as no index catches an initial with the same files passing meanwhile
+                dbcontext_inst.db.assert_no_shared_index_files(submission.metadata.content)
                 _ = dbcontext_inst.db.modify_submission(submission_id, "basic_qc_passed", "true")
             except DuplicateInitialSubmissionError as e:
                 # Catches a competing initial submission of this case that passed basic QC
