@@ -125,18 +125,17 @@ class VersionFile(BaseModel):
             error_code = e.response.get("Error", {}).get("Code")
 
             if error_code == "NoSuchKey":
-                msg = f"Version file not found at s3://{s3_options.bucket}/{version_file_key}."
-                logger.critical(msg)
-                raise grzexc.VersionFileNotFoundError(msg) from e
+                raise grzexc.VersionFileNotFoundError(
+                    f"Version file not found at s3://{s3_options.bucket}/{version_file_key}. "
+                    "The GDC must publish it with `grzctl inbox push-version`."
+                ) from e
 
-            msg = f"Unable to access s3://{s3_options.bucket}/{version_file_key} (Error code: {error_code})."
-            logger.error(msg, exc_info=e)
-            raise grzexc.VersionFileAccessError(msg) from e
+            raise grzexc.VersionFileAccessError(
+                f"Unable to access s3://{s3_options.bucket}/{version_file_key} (Error code: {error_code})."
+            ) from e
 
         except (ValidationError, json.JSONDecodeError, ValueError) as e:
-            msg = f"Invalid version file format or content: {e}"
-            logger.error(msg, exc_info=e)
-            raise grzexc.VersionFileValidationError(msg) from e
+            raise grzexc.VersionFileValidationError(f"Invalid version file format or content: {e}") from e
 
     @classmethod
     def read_bundled_text(cls) -> str:

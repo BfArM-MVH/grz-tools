@@ -53,6 +53,7 @@ class TestMapExceptionToFailureReason:
             (grzexc.NetworkError("failed"), FailureReasonEnum.TRANSFER_ERROR),
             (grzexc.UploadError("failed"), FailureReasonEnum.TRANSFER_ERROR),
             (grzexc.ConfigurationError("failed"), FailureReasonEnum.CONFIGURATION_ERROR),
+            (grzexc.VersionFileNotFoundError("failed"), FailureReasonEnum.CONFIGURATION_ERROR),
             (grzexc.PruefberichtGenerationError("failed"), FailureReasonEnum.PRUEFBERICHT_GENERATION_ERROR),
             (grzexc.PruefberichtRejectedError("failed"), FailureReasonEnum.PRUEFBERICHT_REJECTED),
             (KeyboardInterrupt(), FailureReasonEnum.INTERRUPTED),
