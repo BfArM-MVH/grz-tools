@@ -233,6 +233,114 @@ class ArchivesConfig(IgnoringBaseModel):
         )
 
 
+class VstFileSignerConfig(IgnoringBaseModel):
+    """Sign VST requests with an EC private key and certificate held in files."""
+
+    kind: Literal["file"]
+
+    private_key_path: FilePath
+    """PEM file with the private key."""
+
+    private_key_passphrase: SecretStr | None = None
+    """Passphrase of an encrypted private key."""
+
+    certificate_path: FilePath
+    """PEM or DER file with the certificate, carrying the Telematik-ID in its Admission extension."""
+
+
+class VstMockSignerConfig(IgnoringBaseModel):
+    """Sign VST requests with a fresh self-signed identity, as the RKI test server accepts.
+
+    For the test server only, which has no TI connection; the production VST rejects it.
+    """
+
+    kind: Literal["mock"]
+
+    telematik_id: str
+    """Telematik-ID to put into the self-signed certificate, e.g. ``5-2-424242424``."""
+
+
+class VstConfig(IgnoringBaseModel):
+    """Connection to the pseudonym interface of the RKI Vertrauensstelle."""
+
+    base_url: str
+    """Scheme and host of the VST, e.g. ``https://vst-genom-test.rki.de``."""
+
+    result_path: str = "/psn/api/v1/pseudonym/result"
+    """Path of the pseudonym retrieval."""
+
+    signer: Annotated[VstFileSignerConfig | VstMockSignerConfig, Field(discriminator="kind")]
+    """How the data node signs its requests."""
+
+    timeout: float = 30.0
+    """Seconds to wait for an answer."""
+
+    ca_bundle: FilePath | None = None
+    """CA bundle to verify the VST's TLS certificate with, instead of the system one."""
+
+    sync_clock: bool = False
+    """Measure the VST's clock before signing, for hosts whose clock is more than 10 s off."""
+
+
+class VstRecordingConfig(IgnoringBaseModel):
+    """Bodies exchanged with the RKI test server, which the VST tests check the models and signatures against.
+
+    They carry test Vorgangsnummern handed out by the RKI and the submitter ID of the run, so they are kept
+    here rather than in the repository. Each body is the JSON as sent, with the field names of the wire.
+    """
+
+    telematik_id: str
+    """Telematik-ID the recorded requests were signed with, e.g. ``5-2-424242424``."""
+
+    migrate_request: dict[str, Any]
+    """A migrate request that the test server accepted."""
+
+    result_request: dict[str, Any]
+    """A pseudonym result request that the test server accepted."""
+
+    result_responses: list[dict[str, Any]]
+    """Pseudonym results the test server answered with, signatures included."""
+
+
+class VstServerFixturesConfig(IgnoringBaseModel):
+    """Identities for live tests against the RKI test server, as its test handout lists them.
+
+    The live tests report a fresh Vorgangsnummer as a Leistungserbringer and fetch its pseudonym as a
+    data node, both with self-signed identities, which only the test server accepts.
+    """
+
+    base_url: str
+    """Scheme and host of the test server."""
+
+    le_telematik_id: str
+    """Telematik-ID of the Leistungserbringer that reports the Vorgangsnummer."""
+
+    submitter_id: str
+    """TID of that Leistungserbringer."""
+
+    data_node_telematik_id: str
+    """Telematik-ID of the data node that fetches the pseudonym."""
+
+    data_node_id: str
+    """TID of that data node."""
+
+    kvnr: str
+    """KVNR from the test range."""
+
+    an: str
+    """Made-up Arbeitsnummer that names no real case."""
+
+
+class FixturesConfig(IgnoringBaseModel):
+    """Data that tests need but that must not be in the repository. Unused by the commands."""
+
+    vst: VstRecordingConfig | None = None
+    """A recorded exchange with the RKI test server."""
+
+    vst_server: VstServerFixturesConfig | None = None
+    """Identities for live tests against the RKI test server."""
+
+
 class DictConfigSettingsSource(PydanticBaseSettingsSource):
     """A settings source that loads values from a dict (e.g. merged YAML config).
 
@@ -277,6 +385,12 @@ class GrzctlConfig(IgnoringBaseSettings):
 
     identifiers: IdentifiersModel
     """Identifiers for the GRZ and LE."""
+
+    vst: VstConfig | None = None
+    """Connection to the RKI Vertrauensstelle, for fetching pseudonyms. Optional."""
+
+    test_fixtures: FixturesConfig | None = None
+    """Data for the tests that must not be in the repository. Optional."""
 
     @model_validator(mode="after")
     def build_le_lookups(self) -> "GrzctlConfig":
