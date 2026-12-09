@@ -185,7 +185,7 @@ grz-cli upload --submission-dir foo
 
 ### get-id
 
-*Available in grz-cli v1.2.0 or higher.*
+_Available in grz-cli v1.2.0 or higher._
 
 Compute and print the submission ID from a submission's JSON metadata.
 
