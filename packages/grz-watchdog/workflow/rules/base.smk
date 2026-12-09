@@ -73,6 +73,12 @@ checkpoint select_submissions:
             submitter=map(itemgetter(0), ALL_INBOX_PAIRS),
             inbox=map(itemgetter(1), ALL_INBOX_PAIRS),
         ),
+        synced=expand(
+            rules.sync_db_from_inbox.output.marker,
+            zip,
+            submitter_id=map(itemgetter(0), ALL_INBOX_PAIRS),
+            inbox=map(itemgetter(1), ALL_INBOX_PAIRS),
+        ),
         grzctl_config_path=GRZCTL_CONFIG_PATH,
     output:
         submissions_batch=temp("<results>/select_submissions/pending_batch.txt"),
@@ -112,11 +118,34 @@ rule report_monitoring:
         """
 
 
+rule rejections:
+    """
+    Keep a table of the submissions that `grzctl process` rejected, see the checkpoint process.
+    Long format: one row per rejection. A row that the table already has is not added again.
+    The rule reads the outcomes of all submissions, not only those of this batch.
+    So the table also gains the rejections of runs that do not update it, such as the run of a single submission.
+    """
+    input:
+        submissions=all_pending_submissions,
+    output:
+        table=update("<results>/rejected.tsv"),
+    log:
+        stdout="<logs>/rejections.stdout.log",
+        stderr="<logs>/rejections.stderr.log",
+    priority: 3
+    params:
+        outcome=lambda wildcards: str(rules.process.output.outcome),
+        process_log=lambda wildcards: str(rules.process.log.stderr),
+    script:
+        "../scripts/rejections.py"
+
+
 rule pending:
     default_target: True
     input:
         all_pending_submissions,
         monitoring_targets,
+        rules.rejections.output.table,
     priority: 3
 
 
@@ -149,256 +178,42 @@ rule metadata:
         """
 
 
-rule download:
+checkpoint process:
     """
-    Download a submission from S3 to the local filesystem.
+    Run a submission through `grzctl process`:
+    validate, re-encrypt and archive it in one streaming pass, then submit its Prüfbericht.
+    The outcome tells how the workflow goes on:
+    - 'rejected' and the failure reason if `grzctl process` failed for a reason that the LE has to act on,
+    - 'with_qc' if the submission was selected for detailed QC,
+    - 'without_qc' otherwise.
+    Any other failure fails the rule, and a rerun resumes the submission.
     """
     input:
-        db_synced_marker=rules.sync_db_from_inbox.output.marker,
-        grzctl_config_path=GRZCTL_CONFIG_PATH,
+        grzctl_config_path=ancient(GRZCTL_CONFIG_PATH),
         metadata=rules.metadata.output.metadata,
     output:
-        base_dir=temp(
-            directory("<results>/{submitter_id}/{inbox}/{submission_id}/downloaded")
-        ),
-        metadata_dir=temp(
-            directory(
-                "<results>/{submitter_id}/{inbox}/{submission_id}/downloaded/metadata"
-            )
-        ),
-        encrypted_files_dir=temp(
-            directory(
-                "<results>/{submitter_id}/{inbox}/{submission_id}/downloaded/encrypted_files"
-            )
-        ),
-        progress_log="<results>/{submitter_id}/{inbox}/{submission_id}/progress_logs/progress_download.cjson",
+        outcome="<results>/{submitter_id}/{inbox}/{submission_id}/outcome",
     log:
-        stdout="<logs>/{submitter_id}/{inbox}/{submission_id}/download.stdout.log",
-        stderr="<logs>/{submitter_id}/{inbox}/{submission_id}/download.stderr.log",
+        stdout="<logs>/{submitter_id}/{inbox}/{submission_id}/process.stdout.log",
+        stderr="<logs>/{submitter_id}/{inbox}/{submission_id}/process.stderr.log",
     benchmark:
-        "<benchmarks>/download/{submitter_id}/{inbox}/{submission_id}/benchmark.tsv"
+        "<benchmarks>/process/{submitter_id}/{inbox}/{submission_id}/benchmark.tsv"
     priority: 1
-    resources:
-        disk=estimate_download_size,
-        runtime=estimate_download_runtime,
-        db_handles=1,
-    script:
-        "../scripts/download.sh"
-
-
-rule decrypt:
-    """
-    Decrypt a downloaded submission.
-    """
-    input:
-        base_dir=rules.download.output.base_dir,
-        encrypted_files_dir=rules.download.output.encrypted_files_dir,
-        metadata_dir=rules.download.output.metadata_dir,
-        download_progress_log=rules.download.output.progress_log,
-        metadata=rules.metadata.output.metadata,
-        grzctl_config_path=GRZCTL_CONFIG_PATH,
-    output:
-        base_dir=temp(
-            directory("<results>/{submitter_id}/{inbox}/{submission_id}/decrypted")
-        ),
-        files_dir=temp(
-            directory(
-                "<results>/{submitter_id}/{inbox}/{submission_id}/decrypted/files"
-            )
-        ),
-        progress_log="<results>/{submitter_id}/{inbox}/{submission_id}/progress_logs/progress_decrypt.cjson",
-    log:
-        stdout="<logs>/{submitter_id}/{inbox}/{submission_id}/decrypt.stdout.log",
-        stderr="<logs>/{submitter_id}/{inbox}/{submission_id}/decrypt.stderr.log",
-    benchmark:
-        "<benchmarks>/decrypt/{submitter_id}/{inbox}/{submission_id}/benchmark.tsv"
-    priority: 1
-    resources:
-        disk=estimate_decrypt_size,
-        runtime=estimate_decrypt_runtime,
-        db_handles=1,
-    script:
-        "../scripts/decrypt.sh"
-
-
-checkpoint validate:
-    """
-    Validate a decrypted submission.
-    """
-    input:
-        metadata=anchor(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/validation_flag",
-            rules.metadata.output.metadata,
-        ),
-        base_dir=payload(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/validation_flag",
-            rules.decrypt.output.base_dir,
-        ),
-        files_dir=payload(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/validation_flag",
-            rules.decrypt.output.files_dir,
-        ),
-        decrypt_progress_log=payload(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/validation_flag",
-            rules.decrypt.output.progress_log,
-        ),
-        grzctl_config_path=GRZCTL_CONFIG_PATH,
-    output:
-        checksum_log=temp(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/progress_logs/progress_checksum_validation.cjson"
-        ),
-        seq_data_log="<results>/{submitter_id}/{inbox}/{submission_id}/progress_logs/progress_sequencing_data_validation.cjson",
-        validation_flag="<results>/{submitter_id}/{inbox}/{submission_id}/validation_flag",
-        validation_errors="<results>/{submitter_id}/{inbox}/{submission_id}/validation_errors.txt",
-    log:
-        stdout="<logs>/{submitter_id}/{inbox}/{submission_id}/validate.stdout.log",
-        stderr="<logs>/{submitter_id}/{inbox}/{submission_id}/validate.stderr.log",
-    benchmark:
-        "<benchmarks>/validate/{submitter_id}/{inbox}/{submission_id}/benchmark.tsv"
-    priority: 2
     threads: 4
     resources:
-        runtime=estimate_validate_runtime,
-        db_handles=1,
-    script:
-        "../scripts/validate.sh"
-
-
-rule re_encrypt:
-    """
-    Re-encrypt a submission using the target public key.
-    Consent is derived from the submission metadata by grzctl encrypt.
-    """
-    input:
-        metadata=anchor(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/re-encrypted/encrypted_files",
-            rules.metadata.output.metadata,
-        ),
-        files_dir=payload(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/re-encrypted/encrypted_files",
-            rules.decrypt.output.files_dir,
-        ),
-        base_dir=payload(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/re-encrypted/encrypted_files",
-            rules.decrypt.output.base_dir,
-        ),
-        decrypt_progress_log=payload(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/re-encrypted/encrypted_files",
-            rules.decrypt.output.progress_log,
-        ),
-        validation_flag=payload(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/re-encrypted/encrypted_files",
-            rules.validate.output.validation_flag,
-        ),
-        validation_checksum_log=payload(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/re-encrypted/encrypted_files",
-            rules.validate.output.checksum_log,
-        ),
-        validation_seq_data_log=payload(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/re-encrypted/encrypted_files",
-            rules.validate.output.seq_data_log,
-        ),
-        grzctl_config_path=GRZCTL_CONFIG_PATH,
-    output:
-        encrypted_files_dir=temp(
-            directory(
-                "<results>/{submitter_id}/{inbox}/{submission_id}/re-encrypted/encrypted_files"
-            )
-        ),
-        encryption_log="<results>/{submitter_id}/{inbox}/{submission_id}/progress_logs/progress_encrypt.cjson",
-    log:
-        stdout="<logs>/{submitter_id}/{inbox}/{submission_id}/re_encrypt.stdout.log",
-        stderr="<logs>/{submitter_id}/{inbox}/{submission_id}/re_encrypt.stderr.log",
-    benchmark:
-        "<benchmarks>/re_encrypt/{submitter_id}/{inbox}/{submission_id}/benchmark.tsv"
-    priority: 1
-    resources:
-        disk=estimate_re_encrypt_size,
-        runtime=estimate_encrypt_runtime,
-        db_handles=1,
-    script:
-        "../scripts/re_encrypt.sh"
-
-
-rule archive:
-    """
-    Archive a submission to the target s3 bucket.
-    Consent is derived from the submission metadata by grzctl archive.
-    """
-    input:
-        metadata=anchor(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/archived",
-            rules.metadata.output.metadata,
-        ),
-        re_encrypted_files_dir=payload(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/archived",
-            rules.re_encrypt.output.encrypted_files_dir,
-        ),
-        progress_logs_to_archive=[
-            rules.download.output.progress_log,
-            rules.decrypt.output.progress_log,
-            rules.validate.output.checksum_log,
-            rules.validate.output.seq_data_log,
-            rules.re_encrypt.output.encryption_log,
-        ],
-        grzctl_config_path=GRZCTL_CONFIG_PATH,
-    output:
-        marker=touch("<results>/{submitter_id}/{inbox}/{submission_id}/archived"),
-    log:
-        stdout="<logs>/{submitter_id}/{inbox}/{submission_id}/archive.stdout.log",
-        stderr="<logs>/{submitter_id}/{inbox}/{submission_id}/archive.stderr.log",
-    benchmark:
-        "<benchmarks>/archive/{submitter_id}/{inbox}/{submission_id}/benchmark.tsv"
-    priority: 2
-    resources:
-        runtime=estimate_archive_runtime,
-        db_handles=1,
-    script:
-        "../scripts/archive.sh"
-
-
-rule generate_pruefbericht:
-    """
-    Generate a Prüfbericht for a submission.
-    """
-    input:
-        metadata=rules.metadata.output.metadata,
-        validation_flag=rules.validate.output.validation_flag,
-        archived_marker=rules.archive.output.marker,
-        grzctl_config_path=GRZCTL_CONFIG_PATH,
-    output:
-        pruefbericht="<results>/{submitter_id}/{inbox}/{submission_id}/pruefbericht.json",
-    log:
-        stdout="<logs>/{submitter_id}/{inbox}/{submission_id}/generate_pruefbericht.stdout.log",
-        stderr="<logs>/{submitter_id}/{inbox}/{submission_id}/generate_pruefbericht.stderr.log",
-    priority: 2
-    script:
-        "../scripts/generate_pruefbericht.sh"
-
-
-rule submit_pruefbericht:
-    """
-    Report a Prüfbericht to BfArM.
-    """
-    input:
-        pruefbericht=rules.generate_pruefbericht.output.pruefbericht,
-        grzctl_config_path=GRZCTL_CONFIG_PATH,
-    output:
-        answer="<results>/{submitter_id}/{inbox}/{submission_id}/pruefbericht_answer",
-    log:
-        stdout="<logs>/{submitter_id}/{inbox}/{submission_id}/submit_pruefbericht.stdout.log",
-        stderr="<logs>/{submitter_id}/{inbox}/{submission_id}/submit_pruefbericht.stderr.log",
-    priority: 2
-    resources:
+        disk=estimate_process_disk,
+        runtime=estimate_process_runtime,
         db_handles=1,
     params:
+        # Not an output: Snakemake would delete the progress logs of a failed run, which a rerun resumes from.
+        output_dir=lambda wildcards, output: Path(output.outcome).parent / "process",
         custom_ca_cert=lambda _: (
             "/workdir/config/cert.pem"
             if os.environ.get("GRZ_PRUEFBERICHT_MOCK", False)
             else ""
         ),
     script:
-        "../scripts/submit_pruefbericht.sh"
+        "../scripts/process.sh"
 
 
 rule setup_qc_workflow:
@@ -482,25 +297,11 @@ else:
 rule qc:
     """
     Perform QC on a submission using the QC nextflow pipeline.
+    It reads the decrypted files that `grzctl process` wrote for a submission selected for detailed QC.
     """
     input:
-        metadata=anchor(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/qc/success.marker",
-            rules.metadata.output.metadata,
-        ),
-        base_dir=payload(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/qc/success.marker",
-            rules.decrypt.output.base_dir,
-        ),
-        files_dir=payload(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/qc/success.marker",
-            rules.decrypt.output.files_dir,
-        ),
-        validation_flag=payload(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/qc/success.marker",
-            rules.validate.output.validation_flag,
-        ),
-        grzctl_config_path=GRZCTL_CONFIG_PATH,
+        outcome=rules.process.output.outcome,
+        grzctl_config_path=ancient(GRZCTL_CONFIG_PATH),
         workflow_dir=ancient(rules.setup_qc_workflow.output.workflow_dir),
         pipeline=ancient(rules.setup_qc_workflow.output.pipeline),
         reference_path=get_qc_workflow_references_directory(),
@@ -531,6 +332,7 @@ rule qc:
         tmpdir=get_nextflow_tmpdir,
         db_handles=1,
     params:
+        submission_basepath=get_qc_submission_basepath,
         profiles=get_run_qc_nextflow_profiles,
         configs=get_run_qc_nextflow_configs,
         extra=get_run_qc_nextflow_extra_params,
@@ -539,10 +341,14 @@ rule qc:
 
 
 rule process_qc_results:
+    """
+    Store the results of the detailed QC in the database.
+    Then remove the decrypted files of the submission, which only the detailed QC needs.
+    """
     input:
         qc_results=rules.qc.output.out_dir,
         qc_done=rules.qc.output.marker,
-        grzctl_config_path=GRZCTL_CONFIG_PATH,
+        grzctl_config_path=ancient(GRZCTL_CONFIG_PATH),
     output:
         marker=touch(
             "<results>/{submitter_id}/{inbox}/{submission_id}/qc/processed.marker"
@@ -554,34 +360,21 @@ rule process_qc_results:
     params:
         report_csv=lambda wildcards, input: Path(input.qc_results) / "report.csv",
         qc_workflow_version=lambda wildcards: config["qc"]["revision"],
+        submission_basepath=get_qc_submission_basepath,
     script:
         "../scripts/process_qc_results.sh"
 
 
 rule clean:
     """
-    Clean up a submission after reporting the Prüfbericht / performing QC, or after a failed validation.
+    Clean up a submission once `grzctl process` and, if selected, the detailed QC are done, or after a rejection.
     This entails removing the data from the inbox S3 bucket.
     It will, however, leave the respective metadata.json in place to prevent an LE from uploading the same
     submission_id multiple times.
     """
     input:
-        grzctl_config_path=anchor(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/clean/{qc_status}",
-            GRZCTL_CONFIG_PATH,
-        ),
-        ready_marker=payload(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/clean/{qc_status}",
-            get_cleanup_prerequisite,
-        ),
-        validation_flag=payload(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/clean/{qc_status}",
-            rules.validate.output.validation_flag,
-        ),
-        validation_errors=payload(
-            "<results>/{submitter_id}/{inbox}/{submission_id}/clean/{qc_status}",
-            rules.validate.output.validation_errors,
-        ),
+        grzctl_config_path=ancient(GRZCTL_CONFIG_PATH),
+        ready_marker=get_cleanup_prerequisite,
     output:
         clean_results="<results>/{submitter_id}/{inbox}/{submission_id}/clean/{qc_status}",
     log:
@@ -600,7 +393,7 @@ rule clean:
 
 rule finalize_fail:
     """
-    Target rule for each _failed_ submission.
+    Target rule for each _rejected_ submission.
     """
     input:
         unpack(get_failed_finalize_inputs),
@@ -626,7 +419,8 @@ rule finalize_success:
     Will update the submission status in the database accordingly.
     """
     input:
-        unpack(get_successful_finalize_inputs),
+        clean_results=rules.clean.output.clean_results,
+        grzctl_config_path=ancient(GRZCTL_CONFIG_PATH),
     output:
         target="<results>/{submitter_id}/{inbox}/{submission_id}/target/{qc_status}",
     log:

@@ -19,6 +19,7 @@ submission_id="${snakemake_wildcards[submission_id]}"
 grzctl_config="${snakemake_input[grzctl_config_path]}"
 report_csv="${snakemake_params[report_csv]}"
 qc_workflow_version="${snakemake_params[qc_workflow_version]}"
+submission_basepath="${snakemake_params[submission_basepath]}"
 log_stdout="${snakemake_log[stdout]}"
 log_stderr="${snakemake_log[stderr]}"
 
@@ -28,3 +29,6 @@ qc_status=$(awk -F, '$2 == "index"' <"${report_csv}" | python3 -c 'import csv,sy
 
 grzctl --config "${grzctl_config}" db submission modify "${submission_id}" detailed_qc_passed "${qc_status}" >"$log_stdout" 2>"$log_stderr"
 grzctl --config "${grzctl_config}" db submission populate-qc --no-confirm "${submission_id}" "${report_csv}" >>"$log_stdout" 2>>"$log_stderr"
+
+# The decrypted files that grzctl process wrote for the detailed QC are no longer needed.
+rm -rf "${submission_basepath:?}"

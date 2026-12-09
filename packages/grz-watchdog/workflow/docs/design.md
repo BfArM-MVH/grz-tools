@@ -5,27 +5,24 @@ Most importantly, all steps that `grz-watchdog` manages should also be executabl
 
 ## Pipeline Overview
 
+`grzctl process` streams a submission from the inbox to its archive: it decrypts, validates and re-encrypts each file in one pass, without storing it in between.
+It also submits the Prüfbericht and decides whether the submission goes through the internal QC.
+[Processing a submission](../../../grzctl/docs/process.md) describes it in detail.
+
 ```mermaid
 flowchart TD
-    n1["Inbox"] --> n2["Download"]
+    n1["Inbox"] --> n2["grzctl process<br>(Decrypt, Validate, Encrypt)"]
     n2 -.-> n12["Submission Database"]
-    n2 --> n3["Decrypt"]
-    n3 -.-> n12
-    n3 --> n4["Validate"]
-    n4 -.-> n12
-    n4 --> n15["Valid?"]
-    n6["Submit Prüfbericht"] -.-> n12
-    n9["Consent?"] -- Yes --> n11["Encrypt"]
-    n9 -- No/Partial --> n14["Encrypt"]
-    n11 --> n8["Archive<br>(Fully Consented)"]
-    n11 -.-> n12
+    n2 --> n15["Valid?"]
+    n9["Consent?"] -- Yes --> n8["Archive<br>(Fully Consented)"]
+    n9 -- No/Partial --> n10["Archive<br>(Other)"]
     n12 --> n13["Tätigkeitsbericht"]
-    n14 --> n10["Archive<br>(Other)"]
-    n14 -.-> n12
     n15 -- Yes --> n9
-    n10 --> n6
+    n15 -- No --> n19["Rejected"]
+    n19 -. if configured .-> n18
+    n10 --> n6["Submit Prüfbericht"]
     n8 --> n6
-    n15 -- No --> n6
+    n6 -.-> n12
     n6 --> n17["Internal QC?"]
     n17 -- Yes --> n16["Internal QC Pipeline"]
     n16 --> n18["Clean"]
@@ -35,20 +32,20 @@ flowchart TD
     n1@{ shape: das}
     n2@{ shape: proc}
     n12@{ shape: db}
-    n3@{ shape: proc}
-    n4@{ shape: proc}
     n15@{ shape: decision}
     n6@{ shape: proc}
     n9@{ shape: decision}
-    n11@{ shape: proc}
-    n14@{ shape: proc}
     n8@{ shape: das}
     n13@{ shape: doc}
     n10@{ shape: das}
     n17@{ shape: decision}
     n16@{ shape: proc}
     n18@{ shape: proc}
+    n19@{ shape: rect}
 ```
+
+In the workflow, the checkpoint `process` covers everything up to the Prüfbericht.
+The rules `qc`, `process_qc_results` and `clean` follow as jobs of their own.
 
 ## Submission Lifecycle
 
@@ -58,44 +55,35 @@ The major exception is any submission in an Error state (see lifecycle below), w
 ```mermaid
 flowchart TD
     n1["Uploading"] --> n2["Uploaded"]
-    n2 --> n3["Downloading"]
-    n3 --> n4["Downloaded"] & n5["Error"]
-    n4 --> n7["Decrypting"]
-    n7 --> n8["Decrypted"] & n5
-    n8 --> n10["Validating"]
-    n10 --> n11["Validated"] & n5
-    n18["Encrypting"] --> n19["Encrypted"] & n5
-    n19 --> n20["Archiving"]
-    n20 --> n21["Archived"] & n5
-    n21 --> n16["Reported"]
-    n21 -- Report Failed --> n5
-    n11 -- Valid --> n18
-    n11 -- Invalid --> n16
+    n2 --> n3["Processing"]
+    n3 --> n4["Processed"] & n5["Error"]
+    n4 --> n15["Reporting"]
+    n15 --> n16["Reported"]
+    n15 -- Report Failed --> n5
     n16 -- 2% --> n23["QCing"]
-    n23 --> n24["QCed"]
+    n23 --> n24["QCed"] & n5
     n25["Cleaning"] --> n22["Cleaned"] & n5
     n24 --> n25
     n16 -- 98%  --> n25
+    n22 --> n26["Finished"]
 
     n1@{ shape: rect}
     n2@{ shape: rect}
     n3@{ shape: rect}
     n4@{ shape: rect}
     n5@{ shape: rect}
-    n7@{ shape: rect}
-    n8@{ shape: rect}
-    n10@{ shape: rect}
-    n11@{ shape: rect}
-    n18@{ shape: rect}
-    n19@{ shape: rect}
-    n20@{ shape: rect}
-    n21@{ shape: rect}
+    n15@{ shape: rect}
     n16@{ shape: rect}
     n23@{ shape: rect}
     n24@{ shape: rect}
     n25@{ shape: rect}
     n22@{ shape: rect}
+    n26@{ shape: rect}
 ```
+
+A rejected submission, such as an invalid one, ends in Error.
+If its inbox is cleaned, the Error state is recorded again after Cleaned, so that it stays the latest state.
+A batch run records each rejection in the table `<results>/rejected.tsv`, see the rule `rejections`.
 
 ## Submission Database
 
@@ -144,10 +132,11 @@ Very similar to submission lifecycle table, merge with?
 
 ## Pipeline Details
 
-### `grz-cli download`
+### `grzctl process`
 
-- prevent snakemake from filling up disk space by downloading lots of submissions while a few cores are free
-  - idea: subworkflow for each submission with a disk resource that depends on the submission data size (QC pipeline takes up >4x input data size total disk space, including input data)
+- prevent snakemake from filling up disk space while a few cores are free
+  - `grzctl process` only writes a submission to disk if it expects it to be selected for QC, so its disk resource is the submission data size, or nothing without a QC selection
+  - the QC pipeline takes up >4x input data size total disk space, including input data, so its disk resource depends on the submission data size as well
 
 ## Miscellaneous
 

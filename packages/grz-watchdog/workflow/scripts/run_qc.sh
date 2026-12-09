@@ -29,8 +29,8 @@ mkdir -p "${launch_dir}"
 pipeline=$(realpath "${snakemake_input[pipeline]}")
 reference_path=$(realpath "${snakemake_input[reference_path]}")
 
-decrypted_files_dir_abs=$(realpath "${snakemake_input[files_dir]}")
-metadata_file_abs=$(realpath "${snakemake_input[metadata]}")
+# grzctl process wrote the decrypted files and the metadata of the submission here
+submission_basepath=$(realpath "${snakemake_params[submission_basepath]}")
 
 configs="${snakemake_params[configs]}"
 profiles="${snakemake_params[profiles]}"
@@ -43,22 +43,12 @@ mkdir -p "${work_dir}"
 mkdir -p "${out_dir}"
 pushd "${launch_dir}"
 
-qc_submission_stage_dir="qc_stage_${submission_id}"
-mkdir -p "$qc_submission_stage_dir"
-trap 'rm -rf "$qc_submission_stage_dir"' EXIT SIGHUP SIGINT SIGTERM
-
-ln -sfn "${decrypted_files_dir_abs}" "${qc_submission_stage_dir}"
-mkdir -p "${qc_submission_stage_dir}/metadata"
-ln -sfn "${metadata_file_abs}" "${qc_submission_stage_dir}/metadata/metadata.json"
-
-submission_basepath_for_nextflow="$qc_submission_stage_dir"
-
 nextflow run "${pipeline}" \
 	${configs} \
 	-profile ${profiles} \
 	--outdir "${out_dir}" \
 	--reference_path "${reference_path}" \
-	--submission_basepath "${submission_basepath_for_nextflow}" \
+	--submission_basepath "${submission_basepath}" \
 	-work-dir "${work_dir}" \
 	${extra} \
 	>>"$log_stdout" 2>>"$log_stderr"

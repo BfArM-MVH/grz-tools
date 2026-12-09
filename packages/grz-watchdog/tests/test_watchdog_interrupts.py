@@ -2,7 +2,6 @@
 
 import queue
 import subprocess
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -11,14 +10,16 @@ import pytest
 
 from .conftest import (
     BUCKET_NONCONSENTED,
+    CONTAINER_RUNTIME,
+    FORCE_QC_ENV,
+    GRZ_WATCHDOG_CONTAINER_NAME,
     INBOX,
+    QC_LOCAL_STORAGE,
+    REJECTING_PRUEFBERICHT_API_ENV,
     SUBMITTER_ID,
     BaseTest,
     _create_variant_submission,
     run_in_container,
-    CONTAINER_RUNTIME,
-    GRZ_WATCHDOG_CONTAINER_NAME,
-    PIXI_RUN_PREFIX,
 )
 
 
@@ -37,67 +38,14 @@ def log_consumer(process_stdout, log_queue, stop_event):
 class TestWorkflowResumption(BaseTest):
     """Tests for workflow resumability after interruptions."""
 
-    def test_resumability_after_decrypt_interrupt(self, test_data_dir: Path, tmp_path: Path):
-        """
-        Tests that an interrupted workflow resumes correctly.
-        1. Runs the workflow up to the decryption step.
-        2. Re-runs the workflow to completion.
-        3. Verifies that the download and decrypt steps were skipped on the second run.
-        """
-        test_data_dir = Path(test_data_dir) / "panel"
-        submission_dir, submission_id = _create_variant_submission(test_data_dir, "resume-test", tmp_path)
-        self._submit_data(submission_dir)
-
-        # to ensure the target directory exists and can be inspected: set auto-cleanup to none
-        config_overrides = {
-            "auto-cleanup": "none",
-            "qc": {"selection_strategy": {"enabled": False}},
-        }
-
-        # run to an arbitrary intermediate target by supplying `--until RULE`
-        final_target = f"results/{SUBMITTER_ID}/{INBOX}/{submission_id}/processed"
-        print(f"\nRunning to final target: {final_target}, but only until rule decrypt")
-        result = self._run_watchdog(final_target, config_overrides=config_overrides, extra=["--until", "decrypt"])
-        snakemake_log_output = result.stderr
-
-        # check logs to verify snakemake did indeed trigger running some necessary rules
-        assert "localrule download:" in snakemake_log_output, "Rule 'download' was not run as expected."
-        assert "localrule decrypt:" in snakemake_log_output, "Rule 'decrypt' was not run as expected."
-        # but not ones past the target
-        assert "localcheckpoint validate:" not in snakemake_log_output, (
-            "Rule 'validate' was run, even though it should not have been."
-        )
-
-        # verify intermediate dir exists
-        intermediate_target = f"results/{SUBMITTER_ID}/{INBOX}/{submission_id}/decrypted"
-        run_in_container("test", "-d", f"/workdir/{intermediate_target}")
-        print("Intermediate target successfully created.")
-
-        # try to continue from intermediate target
-        print(f"\nResuming run to final target: {final_target}")
-
-        result = self._run_watchdog(final_target, config_overrides=config_overrides)
-        snakemake_log_output = result.stderr
-
-        print("\nVerifying that initial steps were skipped")
-        # check logs to verify snakemake did not re-run the corresponding rules
-        assert "localrule download:" not in snakemake_log_output, "Rule 'download' was unexpectedly re-run."
-        assert "localrule decrypt:" not in snakemake_log_output, "Rule 'decrypt' was unexpectedly re-run."
-        assert "localcheckpoint validate:" in snakemake_log_output, "Rule 'validate' was not run as expected on resume."
-
-        print("OK: Logs confirm that download and decrypt were skipped, and the workflow resumed from validate.")
-        print("OK: Logs confirm download and decrypt were skipped.")
-
-        # … then, verify the submission was fully and correctly processed
-        self._verify_db_state(submission_id, expected_state="Finished")
-        self._verify_archived(submission_id, bucket=BUCKET_NONCONSENTED)
-
     def test_resumability_after_qc_interrupt(self, test_data_dir: Path, tmp_path: Path, project_root: Path):
         """
-        Tests that a workflow interrupted during QC resumes from QC, not from download.
+        Tests that a workflow interrupted during QC resumes from QC, without processing the submission again.
         """
         test_data_dir = Path(test_data_dir) / "wgs_lr"
-        submission_dir, submission_id = _create_variant_submission(test_data_dir, "interrupt-qc-test", tmp_path)
+        submission_dir, submission_id = _create_variant_submission(
+            test_data_dir, "interrupt-qc-test", tmp_path, initial=True
+        )
         self._submit_data(submission_dir)
 
         # to have a more reliable interrupt window, try to delay nextflow scripts by inserting `sleep` pre-script execution
@@ -115,10 +63,7 @@ class TestWorkflowResumption(BaseTest):
 
         config_overrides = {
             "auto-cleanup": "inbox",
-            "qc": {
-                "selection_strategy": {"enabled": True, "target_percentage": 100.0},
-                "run-qc": {"extra": f"-params-file {slow_qc_params_container}"},
-            },
+            "qc": {"run-qc": {"extra": f"-params-file {slow_qc_params_container}"}},
         }
 
         final_target = f"results/{SUBMITTER_ID}/{INBOX}/{submission_id}/processed"
@@ -131,7 +76,7 @@ class TestWorkflowResumption(BaseTest):
         try:
             # run workflow until we see QC is running, then interrupt
             print(f"\nStarting workflow for {submission_id}, will interrupt during QC")
-            process_to_interrupt = self.start_background_process(snakemake_cmd)
+            process_to_interrupt = self.start_background_process(snakemake_cmd, env=FORCE_QC_ENV)
             log_queue = queue.Queue()
             log_thread = threading.Thread(
                 target=log_consumer, args=(process_to_interrupt.stdout, log_queue, stop_log_thread)
@@ -160,9 +105,8 @@ class TestWorkflowResumption(BaseTest):
 
             # make sure post-interrupt state is as expected
             print("\nVerifying state after interruption")
-            decrypted_dir = f"/workdir/results/{SUBMITTER_ID}/{INBOX}/{submission_id}/decrypted"
-            run_in_container("test", "-d", decrypted_dir)
-            print("OK: Decrypted directory exists, temp files were preserved.")
+            run_in_container("test", "-d", f"{QC_LOCAL_STORAGE}/{submission_id}/files")
+            print("OK: The decrypted files for the detailed QC were preserved.")
             try:
                 self._verify_db_state(submission_id, expected_state="QCing")
                 print("OK: Database state is 'QCing'.")
@@ -181,32 +125,16 @@ class TestWorkflowResumption(BaseTest):
             run_in_container("rm", "-rf", nextflow_work_dir)
             print(f"OK: Removed {nextflow_work_dir}.")
 
-            print("\nResetting DB state to 'reported' to allow resumption")
-            run_in_container(
-                *PIXI_RUN_PREFIX,
-                "grzctl",
-                "--config",
-                "/workdir/config/configs/grzctl.yaml",
-                "db",
-                "submission",
-                "update",
-                "--ignore-error-state",
-                submission_id,
-                "reported",
-            )
-            print("OK: DB state reset.")
-
             print(f"\nResuming workflow for {submission_id}")
             resume_config_overrides = config_overrides.copy()
             resume_config_overrides["qc"]["run-qc"].pop("extra", None)
 
-            resume_result = self._run_watchdog(final_target, config_overrides=resume_config_overrides)
+            resume_result = self._run_watchdog(final_target, config_overrides=resume_config_overrides, env=FORCE_QC_ENV)
             resume_log_output = resume_result.stderr
 
             # now, verify that we resumed successfully and did not re-do any unnecessary work
             print("\nVerifying logs from resumed run")
-            for rule in ["download", "decrypt", "validate", "re_encrypt", "archive", "pruefbericht"]:
-                assert f"rule {rule}:" not in resume_log_output
+            assert "checkpoint process:" not in resume_log_output, "Checkpoint 'process' was unexpectedly re-run."
             assert "rule qc:" in resume_log_output
             print("OK: Logs confirm workflow resumed correctly from the QC step.")
 
@@ -226,7 +154,7 @@ class TestWorkflowResumption(BaseTest):
 
     def test_resumability_after_pruefbericht_failure(self, test_data_dir: Path, tmp_path: Path):
         """
-        Tests that a workflow failing while reporting pruefbericht resumes correctly from that step.
+        Tests that a workflow failing while reporting the Prüfbericht resumes correctly from that step.
         """
         submission_dir, submission_id = _create_variant_submission(
             test_data_dir / "panel", "failed-pruefbericht-test", tmp_path
@@ -235,61 +163,30 @@ class TestWorkflowResumption(BaseTest):
 
         final_target = f"results/{SUBMITTER_ID}/{INBOX}/{submission_id}/processed"
 
-        # grzctl reads the Prüfbericht API from these variables instead of from the config file.
+        # grzctl reads the Prüfbericht API from the environment instead of from the config file.
         # The config file stays the same, so that the resumed run finds no changed inputs.
-        unreachable_pruefbericht_api = {
-            "GRZ_PRUEFBERICHT__API_BASE_URL": "https://invalid-url.local",
-            "GRZ_PRUEFBERICHT__AUTHORIZATION_URL": "https://invalid-url.local/token",
-        }
-        config_overrides_fail = {"qc": {"selection_strategy": {"enabled": False}}}
-
-        print(f"\nRunning workflow for {submission_id}, expecting failure at submit_pruefbericht")
-        self._run_watchdog_expect_fail(
-            final_target, config_overrides=config_overrides_fail, env=unreachable_pruefbericht_api
-        )
+        print(f"\nRunning workflow for {submission_id}, expecting failure at the Prüfbericht")
+        self._run_watchdog_expect_fail(final_target, env=REJECTING_PRUEFBERICHT_API_ENV)
 
         # verify state after the expected failure
         print("\nVerifying state after failure")
         self._verify_db_state(submission_id, expected_state="Error")
         self._verify_archived(submission_id, bucket=BUCKET_NONCONSENTED)
-        print("OK: DB state is 'Error' and data is archived, as expected.")
-
-        print("\nUnlocking workflow directory")
-        unlock_cmd = self._build_snakemake_cmd(final_target, config_overrides=config_overrides_fail, extra=["--unlock"])
-        run_in_container(*unlock_cmd)
-        print("OK: Directory unlocked.")
-
-        # reset DB state to "archived" (the one right before "reported")
-        print("\nResetting DB state to 'archived' to allow resumption")
-        run_in_container(
-            *PIXI_RUN_PREFIX,
-            "grzctl",
-            "--config",
-            "/workdir/config/configs/grzctl.yaml",
-            "db",
-            "submission",
-            "update",
-            "--ignore-error-state",
-            submission_id,
-            "archived",
-        )
-        print("OK: DB state reset.")
+        self._verify_inbox_kept(submission_id)
+        print("OK: DB state is 'Error', data is archived and the inbox is kept, as expected.")
 
         # resume the workflow using the default (i.e., correct) pruefbericht config
         print(f"\nResuming workflow for {submission_id}")
-        config_overrides_resume = {"qc": {"selection_strategy": {"enabled": False}}}
-        resume_result = self._run_watchdog(final_target, config_overrides=config_overrides_resume)
-        resume_log_output = resume_result.stderr
+        resume_result = self._run_watchdog(final_target)
 
-        # verify resumption did not unnecessarily re-run previous rules
+        # grzctl process runs again, but only submits the Prüfbericht
         print("\nVerifying logs from resumed run")
-        for rule in ["download", "decrypt", "validate", "re_encrypt", "archive"]:
-            assert f"rule {rule}:" not in resume_log_output, f"Rule '{rule}' was unexpectedly re-run."
-
-        assert "rule submit_pruefbericht:" in resume_log_output, (
-            "Rule 'submit_pruefbericht' was not re-run as expected."
-        )
-        print("OK: Logs confirm workflow resumed correctly from the submit_pruefbericht step.")
+        assert "checkpoint process:" in resume_result.stderr, "Checkpoint 'process' was not re-run as expected."
+        process_log = run_in_container(
+            "cat", f"/workdir/logs/{SUBMITTER_ID}/{INBOX}/{submission_id}/process.stderr.log"
+        ).stdout
+        assert "is already processed" in process_log, "The submission was unexpectedly processed again."
+        print("OK: Logs confirm workflow resumed correctly from the Prüfbericht.")
 
         # verify final state
         print("\nVerifying final state of submission")
@@ -299,66 +196,45 @@ class TestWorkflowResumption(BaseTest):
 
     def test_resumability_after_omit_from(self, test_data_dir: Path, tmp_path: Path):
         """
-        Tests that a workflow run with `--omit-from submit_pruefbericht --notemp` resumes correctly.
-        1. Runs the workflow until the 'generate_pruefbericht' step (i.e., omitting from 'submit_pruefbericht' onwards)
+        Tests that a workflow run with `--omit-from clean` resumes correctly.
+        1. Runs the workflow without the rule 'clean' and everything after it.
         2. Re-runs the workflow to completion.
-        3. Verifies that all upstream rules were skipped on the second run.
+        3. Verifies that the submission was not processed again on the second run.
         """
-        submission_dir, submission_id = _create_variant_submission(
-            test_data_dir / "panel", "until-pruefbericht-test", tmp_path
-        )
+        submission_dir, submission_id = _create_variant_submission(test_data_dir / "panel", "omit-from-test", tmp_path)
         self._submit_data(submission_dir)
 
-        config_overrides = {
-            "qc": {"selection_strategy": {"enabled": False}},
-        }
         final_target = f"results/{SUBMITTER_ID}/{INBOX}/{submission_id}/processed"
-        intermediate_target_file = f"results/{SUBMITTER_ID}/{INBOX}/{submission_id}/pruefbericht.json"
 
-        print(f"\nRunning to final target, but only until rule 'generate_pruefbericht'")
-        result = self._run_watchdog(
-            final_target,
-            config_overrides=config_overrides,
-            extra=["--omit-from", "submit_pruefbericht", "--notemp"],
-        )
+        print("\nRunning to final target, but omitting rule 'clean' and everything after it")
+        result = self._run_watchdog(final_target, extra=["--omit-from", "clean"])
         snakemake_log_output = result.stderr
 
         # verify which rules ran and which did not
         print("\nVerifying state of partial run")
-        for rule in [
-            "download",
-            "decrypt",
-            "re_encrypt",
-            "archive",
-            "generate_pruefbericht",
-        ]:  # "validate" is a checkpoint
-            assert f"rule {rule}:" in snakemake_log_output, (
-                f"Rule '{rule}' was expected to run but did not. {snakemake_log_output}"
-            )
-        for rule in ["submit_pruefbericht", "clean", "finalize_success"]:
+        assert "checkpoint process:" in snakemake_log_output, (
+            f"Checkpoint 'process' was expected to run but did not. {snakemake_log_output}"
+        )
+        for rule in ["clean", "finalize_success"]:
             assert f"rule {rule}:" not in snakemake_log_output, (
-                f"Rule '{rule}' ran but should have been stopped by --until."
+                f"Rule '{rule}' ran but should have been stopped by --omit-from."
             )
 
-        # verify that the intermediate file exists and the DB is in the correct state
-        run_in_container("test", "-f", f"/workdir/{intermediate_target_file}")
-        self._verify_db_state(submission_id, expected_state="archived")
-        print("OK: Intermediate target created and DB state is 'archived'.")
+        # verify that the submission is archived and reported, and that the inbox still holds it
+        self._verify_db_state(submission_id, expected_state="Reported")
+        self._verify_archived(submission_id, bucket=BUCKET_NONCONSENTED)
+        self._verify_inbox_kept(submission_id)
+        print("OK: Submission is archived and reported, and the inbox is kept.")
 
         print(f"\nResuming run to final target: {final_target}")
-        resume_result = self._run_watchdog(final_target, config_overrides=config_overrides)
+        resume_result = self._run_watchdog(final_target)
         resume_log_output = resume_result.stderr
 
-        # verify that we did not re-run any steps that were already completed in the previous run
+        # verify that we did not process the submission again
         print("\nVerifying logs from resumed run")
-        for rule in ["download", "decrypt", "validate", "re_encrypt", "archive", "generate_pruefbericht"]:
-            assert f"rule {rule}:" not in resume_log_output, f"Rule '{rule}' was unexpectedly re-run."
-
-        assert "rule submit_pruefbericht:" in resume_log_output, (
-            "Rule 'submit_pruefbericht' was not run on resume as expected."
-        )
+        assert "checkpoint process:" not in resume_log_output, "Checkpoint 'process' was unexpectedly re-run."
         assert "rule clean:" in resume_log_output, "Rule 'clean' was not run on resume as expected."
-        print("OK: Logs confirm workflow resumed correctly and skipped upstream rules.")
+        print("OK: Logs confirm workflow resumed correctly and skipped the processing.")
 
         # verify the final state
         print("\nVerifying final state of submission")

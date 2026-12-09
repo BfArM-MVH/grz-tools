@@ -72,6 +72,7 @@ onerror:
     print("grz-watchdog encountered an error")
     shutdown_monitor()
     cleanup_stale_temp_outputs()
+    report_rejected_submissions()
     if on_error := config.get("handlers", {}).get("on-error"):
         shell(on_error)
 
@@ -80,6 +81,7 @@ onsuccess:
     print("grz-watchdog finished successfully")
     shutdown_monitor()
     cleanup_stale_temp_outputs()
+    report_rejected_submissions()
     if on_success := config.get("handlers", {}).get("on-success"):
         shell(on_success)
 

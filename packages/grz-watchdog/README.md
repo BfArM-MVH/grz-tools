@@ -1,6 +1,8 @@
 # grz-watchdog
 
 A prototype of a snakemake workflow for the grz-ingest process.
+Each submission runs through [`grzctl process`](../grzctl/docs/process.md), which validates, re-encrypts and archives it in one streaming pass and submits its Prüfbericht.
+The workflow finds the submissions, runs the detailed QC workflow for the selected ones, cleans the inboxes and keeps the database up to date.
 Can be run to process a single (known) target (see `process-single`), a batch of (unknown) targets (see `process-batch`) or continuously scan inboxes for new targets (see `daemon`).
 
 ## Setup
@@ -13,9 +15,9 @@ This project is managed using `pixi` and requires a recent pixi version (`>=0.58
 pixi install
 ```
 
-For faster validation, also install `grz-check` into the same environment (not installed by default).
+The pixi tasks below first install the grz packages into this environment, including `grz-check`, which `grzctl process` validates with.
 
-Alternatively, build a docker image from the provided `Dockerfile` and run that – this does include grz-check by default.
+Alternatively, build a docker image from the provided `Dockerfile` and run that.
 Its default entrypoint is `daemon`.
 
 ### Configuration
@@ -39,16 +41,12 @@ batch:
   limit: 5  # The batch processing limit.
 
 estimates: # Estimates of certain properties of grz-watchdog and its components
-  speed: # Estimates of download or processing speeds in MB/s
-    download: 200
-    decrypt: 250
-    validate: 100
-    encrypt: 250
-    archive: 200
-    qc: 10
+  speed: # Estimates of processing speeds in MB/s
+    process: 100  # grzctl process: download, validation, re-encryption and archival in one pass
+    qc: 10  # detailed QC workflow
 
-on-failed-validation: "do-nothing"  # Action to take on failed validation. "do-nothing" or "cleanup"
-auto-cleanup: "inbox"  # The auto-cleanup strategy. Note that storage is automatically cleaned, most outputs are marked as temp. To circumvent that, pass `--notemp` to snakemake (and occasionally perform `--delete-temp-output`) 
+on-failed-validation: "do-nothing"  # Action to take on a rejected submission, see "Rejected submissions" below. "do-nothing" or "cleanup"
+auto-cleanup: "inbox"  # The auto-cleanup strategy: "inbox" cleans the inbox of a finished submission, "none" keeps it.
 
 handlers:
   # What to do when the workflow encounters an error.
@@ -60,7 +58,7 @@ handlers:
   on-success: "echo 'Successfully finished grz-watchdog run.'"
 
 
-grzctl_config: "/path/to/grzctl.yaml"  # The grzctl config. grz-watchdog processes every inbox listed in it. Prefer an absolute path.
+grzctl_config: "/path/to/grzctl.yaml"  # The grzctl config, see "grzctl config" below. grz-watchdog processes every inbox listed in it. Prefer an absolute path.
 
 monitoring:  # Optional. Without it, no monitoring report is sent.
   url: "https://script.google.com/macros/s/<deployment>/exec"  # Intake URL of the GRZ monitoring sheet. grz-watchdog reports to it once a day, best effort. The token comes from GRZ_MONITORING_TOKEN.
@@ -68,10 +66,6 @@ monitoring:  # Optional. Without it, no monitoring report is sent.
 qc:
   revision: "v4.0.0"
   reference_directory: "/path/to/qc/references"
-  selection_strategy:
-    enabled: false  # Whether automatic qc selection is enabled or not.
-    target_percentage: 2.0  # Target percentage of submissions to run QC on per LE per month.
-    salt: 鹽  # Salt for random seed
   prepare-qc:
     mode: download  # download pre-built indices (or build yourself)
   run-qc:
@@ -82,11 +76,51 @@ qc:
       - conda  # or docker or …
 ```
 
+### grzctl config
+
+`grzctl process` needs two sections of the grzctl config that the single grzctl steps did not use.
+The [example config](../grzctl/examples/config.process.yaml) of grzctl shows both, and [Processing a submission](../grzctl/docs/process.md#config-keys) describes their keys.
+
+```yaml
+archives:
+  interrogation:  # grzctl process stages the re-encrypted files here, before it copies them to their archive.
+    s3:
+      endpoint_url: "https://archive.s3.example.com"
+      bucket: "grz-archive-interrogation"
+
+detailed_qc:
+  local_storage: "/path/to/local_storage"  # grzctl process writes the decrypted files of a submission selected for detailed QC here.
+  salt: "detailed-qc-salt"  # Salt for the random part of the selection
+  target_percentage: 2.0  # Target percentage of a submitter's submissions selected for detailed QC. 0 disables the selection.
+```
+
+The interrogation bucket must be on the same S3 endpoint as both archives, see the [S3 permissions](../grzctl/README.md#s3-permissions).
+`detailed_qc` replaces the former `qc.selection_strategy` of the grz-watchdog config.
+grz-watchdog runs the detailed QC workflow as a job of its own, with the settings of `qc` in its config.
+So it ignores `detailed_qc.auto_run` and `detailed_qc.shell_command`.
+It removes the decrypted files of a submission from `detailed_qc.local_storage` once the QC results are in the database.
+
+### Rejected submissions
+
+`grzctl process` can fail for a reason that the LE has to act on: `file_not_found`, `validation_error`, `decryption_error`, `duplicate_tang` or `duplicate_initial`.
+grz-watchdog treats such a rejected submission as an expected outcome and goes on with the other submissions.
+The database records the state `Error` with the reason, and `on-failed-validation: "cleanup"` cleans the inbox of the submission.
+The log shows `REJECTED: submission <submission ID> (<reason>)` with the log file of `grzctl process`, once at the rejection and once more at the end of the run.
+
+A batch run also records the rejections in the table `<results>/rejected.tsv`.
+The table is in long format: one row per rejection, with the columns `rejected_at` (UTC), `submitter_id`, `inbox`, `submission_id`, `failure_reason` and `log`.
+It lasts across runs, and each batch run adds the rejections that it lacks, including those of single runs and of the daemon.
+
+Any other failure fails the run, see [Error handling](../grzctl/docs/error-handling.md).
+Batch and daemon mode do not pick up a submission in state `Error` again.
+Once the cause is fixed, process it by its submission ID, see below.
+`grzctl process` then resumes it: it skips the files that are already staged, and it does not archive or report again what is already archived or reported.
+
 ### Secrets
 
 grzctl reads every field of its config from an environment variable as well.
 The variable's name follows the field's path, e.g. `GRZ_LEISTUNGSERBRINGER__<LE>__INBOX_BUCKETS__<INBOX>__SECRET` or `GRZ_PRUEFBERICHT__CLIENT_SECRET`.
-If the grzctl config leaves out the S3 credentials of an inbox or archive, or the Prüfbericht client secret, `grz-watchdog` requires the corresponding environment variable and refuses to start without it.
+If the grzctl config leaves out the S3 credentials of an inbox, an archive or the interrogation bucket, or the Prüfbericht client secret, `grz-watchdog` requires the corresponding environment variable and refuses to start without it.
 Key passphrases can come from the config, from such a variable, or from `C4GH_PASSPHRASE`.
 With `monitoring.url` configured, the intake token of the GRZ monitoring sheet must come from `GRZ_MONITORING_TOKEN`.
 
@@ -105,7 +139,12 @@ cores: 64
 resources:
   mem_mb: 60_000      # total available memory
   disk_mb: 4_000_000  # total available storage space
+set-threads:
+  process: 8          # files that grzctl process streams at once (default: 4)
 ```
+
+`grzctl process` streams the files, so it only needs disk space for the decrypted copy of a submission that it expects to be selected for detailed QC.
+Its [memory use](../grzctl/docs/process.md#memory-use) grows with the number of threads.
 
 ### Miscellaneous remarks
 
@@ -124,12 +163,13 @@ That means you can easily:
 - enable `--keep-going`
 - enable `--rerun-incomplete`,
 - control how temp files are handled (`--notemp`, `--delete-temp-output`),
+- stop before a rule (`--omit-from clean`) and resume later,
 - … etc …
 
 ### Processing a specific submission ID
 
 Process a specific submission by supplying the submitter ID, inbox name and submission ID.
-By default, whether QC will be performed is determined automatically using the selection strategy defined in the grz-watchdog config:
+By default, whether QC will be performed is determined automatically using the section `detailed_qc` of the grzctl config:
 
 ```sh
 SUBMITTER_ID="123456789"
@@ -143,6 +183,10 @@ To forcefully enable/disable QC, use options `--force-with-qc/--force-without-qc
 ```sh
 pixi run process-single ${SUBMITTER_ID} ${INBOX} ${SUBMISSION_ID} --force-without-qc --configfile /path/to/watchdog/config.yaml
 ```
+
+The options set `detailed_qc.target_percentage` to 100 or 0 for this run, through the environment variable `GRZ_DETAILED_QC__TARGET_PERCENTAGE`.
+A selection that an earlier run stored in the database stands.
+`grzctl process` only selects initial submissions, so `--force-with-qc` has no effect on any other submission type.
 
 ### Batch Processing
 

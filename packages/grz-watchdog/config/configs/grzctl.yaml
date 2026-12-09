@@ -7,7 +7,7 @@ leistungserbringer:
   "123456789":
     inbox_buckets:
       test1:
-        endpoint_url: "http://minio:9000"
+        endpoint_url: "http://s3:8333"
         access_key: "minioadmin"
         secret: "minioadmin"
         private_key_path: "config/keys/watchdog-test.sec"
@@ -16,18 +16,32 @@ leistungserbringer:
 archives:
   consented:
     s3:
-      endpoint_url: "http://minio:9000"
+      endpoint_url: "http://s3:8333"
       access_key: "minioadmin"
       secret: "minioadmin"
       bucket: "consented"
     public_key_path: "config/keys/watchdog-test.pub"
   non_consented:
     s3:
-      endpoint_url: "http://minio:9000"
+      endpoint_url: "http://s3:8333"
       access_key: "minioadmin"
       secret: "minioadmin"
       bucket: "nonconsented"
     public_key_path: "config/keys/watchdog-test.pub"
+  # grzctl process stages the re-encrypted files here, before it copies them to their archive.
+  interrogation:
+    s3:
+      endpoint_url: "http://s3:8333"
+      access_key: "minioadmin"
+      secret: "minioadmin"
+      bucket: "interrogation"
+
+detailed_qc:
+  # grzctl process writes the decrypted files of a submission selected for detailed QC here.
+  local_storage: "results/detailed_qc"
+  salt: "鹽"
+  # No selection by default. The tests select a submission with GRZ_DETAILED_QC__TARGET_PERCENTAGE=100.
+  target_percentage: 0
 
 pruefbericht:
   authorization_url: "https://bfarm-mock-api:5000/token"

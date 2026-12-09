@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import tarfile
@@ -12,7 +13,7 @@ from pathlib import Path
 import pytest
 import requests
 import yaml
-from grz_pydantic_models.submission.metadata import GrzSubmissionMetadata
+from grz_pydantic_models.submission.metadata import FileType, GrzSubmissionMetadata, SubmissionType
 
 PROJECT_ROOT = Path(__file__).parent.parent.parent.parent
 DOCKER_COMPOSE_FILE = str(PROJECT_ROOT / "packages/grz-watchdog/tests/docker-compose.test.yaml")
@@ -23,13 +24,22 @@ GRZ_WATCHDOG_CONTAINER_NAME = "grz-watchdog-test-runner"
 GRZ_WATCHDOG_SERVICE_NAME = "grz-watchdog"
 GRZ_SUBMITTER_SERVICE_NAME = "grz-submitter"
 GRZ_SUBMITTER_CONTAINER_NAME = "grz-submitter-test-runner"
-MINIO_SERVICE_NAME = "minio"
+S3_SERVICE_NAME = "s3"
 
 SUBMITTER_ID = "123456789"
 INBOX = "test1"
 BUCKET_INBOX = "test1"
 BUCKET_CONSENTED = "consented"
 BUCKET_NONCONSENTED = "nonconsented"
+BUCKET_INTERROGATION = "interrogation"
+
+# grzctl reads these config values from the environment instead of from its config file.
+# Selects every submission for detailed QC.
+FORCE_QC_ENV = {"GRZ_DETAILED_QC__TARGET_PERCENTAGE": "100"}
+# The mock API answers an unknown path with 404, so the Prüfbericht is rejected at once.
+REJECTING_PRUEFBERICHT_API_ENV = {"GRZ_PRUEFBERICHT__API_BASE_URL": "https://bfarm-mock-api:5000/missing"}
+# The directory `detailed_qc.local_storage` of the grzctl config
+QC_LOCAL_STORAGE = "/workdir/results/detailed_qc"
 
 PIXI_RUN_PREFIX = [
     "pixi",
@@ -92,25 +102,34 @@ def test_data_dir(tmpdir_factory, version: str = "0.2.2"):
 
 @pytest.fixture(scope="session")
 def setup_mc_alias(test_environment):
-    try:
-        for service in {GRZ_WATCHDOG_SERVICE_NAME, GRZ_SUBMITTER_SERVICE_NAME}:
-            run_in_container(
-                *PIXI_RUN_PREFIX,
-                "mc",
-                "alias",
-                "set",
-                "adm",
-                "http://minio:9000",
-                "minioadmin",
-                "minioadmin",
-                service=service,
-            )
-    except subprocess.CalledProcessError as e:
-        pytest.fail(f"Failed to set up MinIO client alias. Error: {e.stderr}", pytrace=False)
+    """Sets up the S3 client alias in both containers and creates the buckets."""
+    # the S3 server takes requests a few seconds after its start
+    deadline = time.time() + 120
+    while True:
+        try:
+            for service in {GRZ_WATCHDOG_SERVICE_NAME, GRZ_SUBMITTER_SERVICE_NAME}:
+                run_in_container(
+                    *PIXI_RUN_PREFIX,
+                    "mc",
+                    "alias",
+                    "set",
+                    "adm",
+                    "http://s3:8333",
+                    "minioadmin",
+                    "minioadmin",
+                    service=service,
+                )
+            for bucket in [BUCKET_INBOX, BUCKET_CONSENTED, BUCKET_NONCONSENTED, BUCKET_INTERROGATION]:
+                run_in_container(*PIXI_RUN_PREFIX, "mc", "mb", "--ignore-existing", f"adm/{bucket}")
+            break
+        except subprocess.CalledProcessError as e:
+            if time.time() > deadline:
+                pytest.fail(f"Failed to set up the S3 client alias and the buckets. Error: {e.stderr}", pytrace=False)
+            time.sleep(2)
 
 
 @pytest.fixture(scope="session")
-def test_environment(test_data_dir: Path):
+def test_environment(test_data_dir: Path, mock_api_certificates, s3_identities):
     """Starts/stops container environment."""
     try:
         print("Starting TEST container environment in detached mode…")
@@ -122,7 +141,7 @@ def test_environment(test_data_dir: Path):
 
         wait_for_services_ready(
             DOCKER_COMPOSE_FILE,
-            services_to_check=[MINIO_SERVICE_NAME, GRZ_WATCHDOG_SERVICE_NAME, GRZ_SUBMITTER_SERVICE_NAME],
+            services_to_check=[S3_SERVICE_NAME, GRZ_WATCHDOG_SERVICE_NAME, GRZ_SUBMITTER_SERVICE_NAME],
         )
 
         host_reference_path = test_data_dir / "references" / "references"
@@ -165,7 +184,7 @@ def container_test_env(test_environment, setup_mc_alias, request):
         return
     try:
         print("Cleaning container state before test…")
-        buckets_to_clean = [BUCKET_INBOX, BUCKET_CONSENTED, BUCKET_NONCONSENTED]
+        buckets_to_clean = [BUCKET_INBOX, BUCKET_CONSENTED, BUCKET_NONCONSENTED, BUCKET_INTERROGATION]
         for bucket in buckets_to_clean:
             run_in_container(*PIXI_RUN_PREFIX, "mc", "rm", "--recursive", "--force", f"adm/{bucket}")
             run_in_container(*PIXI_RUN_PREFIX, "mc", "mb", "--ignore-existing", f"adm/{bucket}")
@@ -203,7 +222,7 @@ def container_test_env(test_environment, setup_mc_alias, request):
 
     try:
         print("Cleaning container state after test…")
-        buckets_to_clean = [BUCKET_INBOX, BUCKET_CONSENTED, BUCKET_NONCONSENTED]
+        buckets_to_clean = [BUCKET_INBOX, BUCKET_CONSENTED, BUCKET_NONCONSENTED, BUCKET_INTERROGATION]
         for bucket in buckets_to_clean:
             run_in_container(*PIXI_RUN_PREFIX, "mc", "rm", "--recursive", "--force", f"adm/{bucket}")
             run_in_container(*PIXI_RUN_PREFIX, "mc", "mb", "--ignore-existing", f"adm/{bucket}")
@@ -215,15 +234,19 @@ def container_test_env(test_environment, setup_mc_alias, request):
 @pytest.fixture(scope="session")
 def mock_api_certificates(project_root: Path):
     """
-    Generates self-signed certificates for the mock API service if they don't exist.
+    Generates self-signed certificates for the mock API service if they don't exist or expire within a day.
     """
     cert_dir = project_root / "packages/grz-watchdog/tests/generated"
     key_file = cert_dir / "key.pem"
     cert_file = cert_dir / "cert.pem"
 
     if key_file.exists() and cert_file.exists():
-        print("Mock API certificates already exist. Skipping generation.")
-        return
+        still_valid = subprocess.run(
+            ["openssl", "x509", "-checkend", "86400", "-noout", "-in", str(cert_file)], capture_output=True
+        )
+        if still_valid.returncode == 0:
+            print("Mock API certificates already exist. Skipping generation.")
+            return
 
     print(f"Generating Mock API certificates in {cert_dir}…")
     os.makedirs(cert_dir, exist_ok=True)
@@ -256,6 +279,46 @@ def mock_api_certificates(project_root: Path):
         print("Certificates generated successfully.")
     except (subprocess.CalledProcessError, FileNotFoundError) as e:
         pytest.fail(f"Failed to generate self-signed certificates with openssl.\nError: {e.stderr}", pytrace=False)
+
+
+@pytest.fixture(scope="session")
+def s3_identities(project_root: Path):
+    """
+    Generates the identities of the S3 server and the S3 credentials of the submitter, if they don't exist.
+    So the repository holds no credentials for the submitter: grz-cli reads them from the environment.
+    The admin keeps the credentials of the grzctl test config.
+    """
+    generated_dir = project_root / "packages/grz-watchdog/tests/generated"
+    identities_file = generated_dir / "s3.json"
+    submitter_env_file = generated_dir / "submitter.env"
+
+    if identities_file.exists() and submitter_env_file.exists():
+        print("S3 identities already exist. Skipping generation.")
+        return
+
+    print(f"Generating S3 identities in {generated_dir}…")
+    os.makedirs(generated_dir, exist_ok=True)
+
+    with open(project_root / "packages/grz-watchdog/config/configs/grzctl.yaml") as f:
+        admin = yaml.safe_load(f)["archives"]["consented"]["s3"]
+    submitter = {"accessKey": secrets.token_hex(10), "secretKey": secrets.token_hex(20)}
+    identities = [
+        {
+            "name": "admin",
+            "credentials": [{"accessKey": admin["access_key"], "secretKey": admin["secret"]}],
+            "actions": ["Admin", "Read", "Write", "List", "Tagging"],
+        },
+        {
+            "name": "submitter",
+            "credentials": [submitter],
+            # the submitter may only use the inbox
+            "actions": [f"{action}:{BUCKET_INBOX}" for action in ("Read", "Write", "List")],
+        },
+    ]
+    identities_file.write_text(json.dumps({"identities": identities}, indent=2))
+    submitter_env_file.write_text(
+        f"GRZ_S3__ACCESS_KEY={submitter['accessKey']}\nGRZ_S3__SECRET={submitter['secretKey']}\n"
+    )
 
 
 def run_in_container(
@@ -332,6 +395,37 @@ class BaseTest:
             "/workdir/config/grz-cli.config.yaml",
             service=GRZ_SUBMITTER_SERVICE_NAME,
         )
+
+    def _corrupt_fastq(self, submission_dir: Path, submission_id: str):
+        """Corrupt the first (encrypted) FASTQ file of a submitted submission in the inbox."""
+        metadata_path = Path(submission_dir) / "metadata" / "metadata.json"
+        with open(metadata_path) as f:
+            metadata = GrzSubmissionMetadata(**json.load(f))
+
+        file_to_corrupt_meta = None
+        for donor in metadata.donors:
+            for lab_datum in donor.lab_data:
+                if lab_datum.sequence_data:
+                    for file_meta in lab_datum.sequence_data.files:
+                        if file_meta.file_type == FileType.fastq:
+                            file_to_corrupt_meta = file_meta
+                            break
+                    if file_to_corrupt_meta:
+                        break
+            if file_to_corrupt_meta:
+                break
+
+        assert file_to_corrupt_meta is not None, "Could not find a FASTQ file to corrupt in the metadata."
+
+        encrypted_file_key = f"files/{file_to_corrupt_meta.encrypted_file_path()}"
+
+        s3_path_to_corrupt = f"adm/{BUCKET_INBOX}/{submission_id}/{encrypted_file_key}"
+        container_temp_path = f"/tmp/{Path(encrypted_file_key).name}"
+
+        run_in_container(*PIXI_RUN_PREFIX, "mc", "cp", s3_path_to_corrupt, container_temp_path)
+        corruption_command = f"printf '\\1' | dd of={container_temp_path} bs=1 count=1 conv=notrunc"
+        run_in_container("sh", "-c", corruption_command)
+        run_in_container(*PIXI_RUN_PREFIX, "mc", "cp", container_temp_path, s3_path_to_corrupt)
 
     def _handle_watchdog_failure(self, e: subprocess.CalledProcessError):
         """Dump logs from a failed grz-watchdog run."""
@@ -418,14 +512,18 @@ class BaseTest:
         self._handle_watchdog_failure(excinfo.value)
         return excinfo.value
 
-    def start_background_process(self, command: list[str]) -> subprocess.Popen:
+    def start_background_process(self, command: list[str], env: dict | None = None) -> subprocess.Popen:
         """Starts a background process inside the container."""
+        env_args = []
+        for key, value in (env or {}).items():
+            env_args.extend(["-e", f"{key}={value}"])
         full_command = [
             *CONTAINER_COMPOSE_CMD,
             "-f",
             DOCKER_COMPOSE_FILE,
             "exec",
             "-T",
+            *env_args,
             GRZ_WATCHDOG_SERVICE_NAME,
             *command,
         ]
@@ -511,6 +609,15 @@ class BaseTest:
         assert files == expected_files, f"Inbox was not cleaned correctly. Found: {files}"
         print("OK: Inbox has been cleaned correctly.")
 
+    def _verify_inbox_kept(self, submission_id: str):
+        """Verifies that the S3 inbox still holds the files of a submission."""
+        print(f"Verifying inbox state for {submission_id}…")
+        result = run_in_container(*PIXI_RUN_PREFIX, "mc", "ls", f"adm/{BUCKET_INBOX}/{submission_id}")
+        assert any("files/" in line for line in result.stdout.strip().splitlines()), (
+            f"Inbox no longer holds the files. Found: {result.stdout}"
+        )
+        print("OK: Inbox still holds the files.")
+
     def _verify_archived(self, submission_id: str, bucket: str):
         """Verifies that a submission was correctly archived to the target bucket."""
         print(f"Verifying archive state for {submission_id} in bucket {bucket}...")
@@ -526,9 +633,11 @@ class BaseTest:
         print(f"Verifying QC results for {submission_id} in database…")
         db_path = "/workdir/results/submissions.sqlite"
         query = f"SELECT COUNT(*) FROM detailed_qc_results WHERE submission_id='{submission_id}';"
+        # the pixi environment has no sqlite3 command
+        count_results = f'import sqlite3; print(sqlite3.connect("{db_path}").execute("{query}").fetchone()[0])'
 
         try:
-            result = run_in_container(*PIXI_RUN_PREFIX, "sqlite3", db_path, query)
+            result = run_in_container(*PIXI_RUN_PREFIX, "python", "-c", count_results)
             count = int(result.stdout.strip())
             assert count > 0, f"No detailed QC results found in the database for submission '{submission_id}'."
             print(f"OK: Found {count} detailed QC result entries.")
@@ -536,8 +645,11 @@ class BaseTest:
             pytest.fail(f"Failed to verify QC results for {submission_id}. Error: {e}")
 
 
-def _create_variant_submission(base_dir: Path, variant_name_suffix: str, tmp_path: Path):
-    """Create a modified submission with a different tanG."""
+def _create_variant_submission(base_dir: Path, variant_name_suffix: str, tmp_path: Path, initial: bool = False):
+    """Create a modified submission with a different tanG.
+
+    :param initial: Make it an initial submission instead of a test one, as only those take part in detailed QC.
+    """
     base_dir, _tmp_dir = Path(base_dir), Path(tmp_path)
     variant_dir = tmp_path / f"{base_dir.name}_{variant_name_suffix}"
     if variant_dir.exists():
@@ -551,6 +663,8 @@ def _create_variant_submission(base_dir: Path, variant_name_suffix: str, tmp_pat
     original_tang = metadata.submission.tan_g
     new_tang = hashlib.sha256(f"{original_tang}{variant_name_suffix}".encode()).hexdigest()
     metadata.submission.tan_g = new_tang
+    if initial:
+        metadata.submission.submission_type = SubmissionType.initial
 
     with open(metadata_path, "w") as f:
         f.write(metadata.model_dump_json(by_alias=True))

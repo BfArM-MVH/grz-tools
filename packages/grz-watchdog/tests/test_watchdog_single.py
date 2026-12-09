@@ -1,15 +1,13 @@
-import json
-import subprocess
 from pathlib import Path
 
 import pytest
-from grz_pydantic_models.submission.metadata import FileType, GrzSubmissionMetadata
 
 from .conftest import (
-    BUCKET_INBOX,
     BUCKET_NONCONSENTED,
+    FORCE_QC_ENV,
     INBOX,
-    PIXI_RUN_PREFIX,
+    QC_LOCAL_STORAGE,
+    REJECTING_PRUEFBERICHT_API_ENV,
     SUBMITTER_ID,
     BaseTest,
     _create_variant_submission,
@@ -39,61 +37,39 @@ class TestProcessSingle(BaseTest):
         self._submit_data(valid_dir)
 
         target_file = f"results/{SUBMITTER_ID}/{INBOX}/{submission_id}/processed"
-        config_overrides = {"qc": {"selection_strategy": {"enabled": False}}}
-        self._run_watchdog(target_file, config_overrides=config_overrides)
+        self._run_watchdog(target_file)
 
         self._verify_db_state(submission_id, expected_state="Finished")
         self._verify_inbox_cleaned(submission_id)
         self._verify_archived(submission_id, bucket=BUCKET_NONCONSENTED)
 
-    def test_single_invalid_submission(self, test_data_dir: Path, tmp_path: Path):
+    @pytest.mark.parametrize("on_failed_validation", ["cleanup", "do-nothing"])
+    def test_single_invalid_submission(self, test_data_dir: Path, tmp_path: Path, on_failed_validation: str):
         """
-        Test failure path for submission with corrupted (encrypted) fastq file.
+        Test the path of a rejected submission, here one with a corrupted (encrypted) fastq file.
+        The workflow succeeds, records the error and cleans the inbox only if configured to.
         """
         test_data_dir = Path(test_data_dir) / "panel"
-        variant_corrupted_dir, submission_id = _create_variant_submission(test_data_dir, "corrupted", tmp_path)
+        # a name of its own per parameter: the submitter container keeps the upload progress of a submission
+        variant_corrupted_dir, submission_id = _create_variant_submission(
+            test_data_dir, f"corrupted-{on_failed_validation}", tmp_path
+        )
         self._submit_data(variant_corrupted_dir)
 
-        metadata_path = variant_corrupted_dir / "metadata" / "metadata.json"
-        with open(metadata_path) as f:
-            metadata = GrzSubmissionMetadata(**json.load(f))
-
-        file_to_corrupt_meta = None
-        for donor in metadata.donors:
-            for lab_datum in donor.lab_data:
-                if lab_datum.sequence_data:
-                    for file_meta in lab_datum.sequence_data.files:
-                        if file_meta.file_type == FileType.fastq:
-                            file_to_corrupt_meta = file_meta
-                            break
-                    if file_to_corrupt_meta:
-                        break
-            if file_to_corrupt_meta:
-                break
-
-        assert file_to_corrupt_meta is not None, "Could not find a FASTQ file to corrupt in the metadata."
-
-        encrypted_file_key = f"files/{file_to_corrupt_meta.encrypted_file_path()}"
-
-        s3_path_to_corrupt = f"adm/{BUCKET_INBOX}/{submission_id}/{encrypted_file_key}"
-        container_temp_path = f"/tmp/{Path(encrypted_file_key).name}"
-
-        run_in_container(*PIXI_RUN_PREFIX, "mc", "cp", s3_path_to_corrupt, container_temp_path)
-        corruption_command = f"printf '\\1' | dd of={container_temp_path} bs=1 count=1 conv=notrunc"
-        run_in_container("sh", "-c", corruption_command)
-        run_in_container(*PIXI_RUN_PREFIX, "mc", "cp", container_temp_path, s3_path_to_corrupt)
+        self._corrupt_fastq(variant_corrupted_dir, submission_id)
 
         target_file = f"results/{SUBMITTER_ID}/{INBOX}/{submission_id}/processed"
-        config_overrides = {"qc": {"selection_strategy": {"enabled": False}}}
-        self._run_watchdog_expect_fail(target_file, config_overrides=config_overrides)
+        result = self._run_watchdog(target_file, config_overrides={"on-failed-validation": on_failed_validation})
+
+        # once when grzctl process fails, and once more at the end of the run
+        rejection = f"REJECTED: submission {submission_id} (decryption_error)"
+        assert result.stderr.count(rejection) == 2, f"The log does not show the rejection twice:\n{result.stderr}"
 
         self._verify_db_state(submission_id, expected_state="Error")
-
-        try:
-            result = run_in_container(*PIXI_RUN_PREFIX, "mc", "ls", f"adm/{BUCKET_INBOX}/{submission_id}")
-            assert any("files/" in l for l in result.stdout.strip().splitlines())
-        except subprocess.CalledProcessError as e:
-            pytest.fail(f"Failed to check inbox state for {submission_id}. Error: {e.stderr}")
+        if on_failed_validation == "cleanup":
+            self._verify_inbox_cleaned(submission_id)
+        else:
+            self._verify_inbox_kept(submission_id)
 
     def test_single_valid_submission_with_qc(self, test_data_dir: Path, tmp_path: Path):
         """
@@ -101,15 +77,16 @@ class TestProcessSingle(BaseTest):
         """
         submission_type = "panel"
         test_data_dir = Path(test_data_dir) / submission_type
-        variant_qc_dir, submission_id = _create_variant_submission(test_data_dir, "qc", tmp_path)
+        variant_qc_dir, submission_id = _create_variant_submission(test_data_dir, "qc", tmp_path, initial=True)
         self._submit_data(variant_qc_dir)
 
         target_file = f"results/{SUBMITTER_ID}/{INBOX}/{submission_id}/processed"
-        config_overrides = {"qc": {"selection_strategy": {"enabled": True, "target_percentage": 100.0}}}
-        self._run_watchdog(target_file, config_overrides=config_overrides)
+        self._run_watchdog(target_file, env=FORCE_QC_ENV)
 
         self._verify_db_state(submission_id, expected_state="Finished")
         self._verify_qc_results_populated(submission_id)
+        # the decrypted files for the detailed QC are gone
+        run_in_container("test", "!", "-e", f"{QC_LOCAL_STORAGE}/{submission_id}")
         self._verify_inbox_cleaned(submission_id)
         self._verify_archived(submission_id, bucket=BUCKET_NONCONSENTED)
 
@@ -118,39 +95,20 @@ class TestProcessSingle(BaseTest):
         Tests that the workflow can process a new, valid submission even after a
         previous run failed, leaving potentially stale intermediate files.
         """
-        config_overrides = {"qc": {"selection_strategy": {"enabled": False}}}
         base_submission_dir = test_data_dir / "panel"
         fail_dir, fail_id = _create_variant_submission(base_submission_dir, "fail_run", tmp_path)
         self._submit_data(fail_dir)
 
-        metadata_path = fail_dir / "metadata" / "metadata.json"
-        with open(metadata_path) as f:
-            metadata = GrzSubmissionMetadata(**json.load(f))
-
-        file_to_corrupt_meta = next(
-            file_meta
-            for donor in metadata.donors
-            for lab_datum in donor.lab_data
-            if lab_datum.sequence_data
-            for file_meta in lab_datum.sequence_data.files
-            if file_meta.file_type == FileType.fastq
-        )
-
-        s3_path_to_corrupt = f"adm/{BUCKET_INBOX}/{fail_id}/files/{file_to_corrupt_meta.encrypted_file_path()}"
-        container_temp_path = f"/tmp/{Path(file_to_corrupt_meta.file_path).name}.corrupt"
-        run_in_container(*PIXI_RUN_PREFIX, "mc", "cp", s3_path_to_corrupt, container_temp_path)
-        run_in_container("sh", "-c", f"printf '\\0' | dd of={container_temp_path} bs=1 count=1 conv=notrunc")
-        run_in_container(*PIXI_RUN_PREFIX, "mc", "cp", container_temp_path, s3_path_to_corrupt)
-
+        # BfArM rejects the Prüfbericht, which is no fault of the submission, so the workflow fails.
         fail_target = f"results/{SUBMITTER_ID}/{INBOX}/{fail_id}/processed"
-        self._run_watchdog_expect_fail(fail_target, config_overrides=config_overrides)
+        self._run_watchdog_expect_fail(fail_target, env=REJECTING_PRUEFBERICHT_API_ENV)
         self._verify_db_state(fail_id, expected_state="Error")
 
         pass_dir, pass_id = _create_variant_submission(base_submission_dir, "pass_run", tmp_path)
         self._submit_data(pass_dir)
 
         pass_target = f"results/{SUBMITTER_ID}/{INBOX}/{pass_id}/processed"
-        self._run_watchdog(pass_target, config_overrides=config_overrides)
+        self._run_watchdog(pass_target)
 
         self._verify_db_state(pass_id, expected_state="Finished")
         self._verify_inbox_cleaned(pass_id)
@@ -162,13 +120,12 @@ class TestProcessSingle(BaseTest):
         present and finished in the database.
         """
         base_submission_dir = test_data_dir / "panel"
-        config_overrides = {"qc": {"selection_strategy": {"enabled": False}}}
 
         pre_existing_dir, pre_existing_id = _create_variant_submission(base_submission_dir, "pre_existing", tmp_path)
         self._submit_data(pre_existing_dir)
 
         pre_existing_target = f"results/{SUBMITTER_ID}/{INBOX}/{pre_existing_id}/processed"
-        self._run_watchdog(pre_existing_target, config_overrides=config_overrides)
+        self._run_watchdog(pre_existing_target)
 
         self._verify_db_state(pre_existing_id, expected_state="Finished")
         self._verify_archived(pre_existing_id, bucket=BUCKET_NONCONSENTED)
@@ -180,7 +137,7 @@ class TestProcessSingle(BaseTest):
         self._submit_data(new_submission_dir)
 
         new_target = f"results/{SUBMITTER_ID}/{INBOX}/{new_submission_id}/processed"
-        self._run_watchdog(new_target, config_overrides=config_overrides)
+        self._run_watchdog(new_target)
 
         self._verify_db_state(new_submission_id, expected_state="Finished")
         self._verify_archived(new_submission_id, bucket=BUCKET_NONCONSENTED)

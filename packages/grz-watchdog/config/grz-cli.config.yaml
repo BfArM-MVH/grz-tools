@@ -6,7 +6,6 @@ keys:
   grz_public_key_path: '/config/keys/watchdog-test.pub'
 
 s3:
-  endpoint_url: "http://minio:9000"
+  endpoint_url: "http://s3:8333"
   bucket: "test1"
-  access_key: "Gd4G0VqhHTmi28twgsmF"
-  secret: "KEx8ABzui36NhyXbiQwYXxps3HahqD7EKL54v65f"
+  # The tests generate the credentials, which grz-cli reads from GRZ_S3__ACCESS_KEY and GRZ_S3__SECRET.

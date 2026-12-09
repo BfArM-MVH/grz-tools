@@ -26,15 +26,12 @@ class TestDaemonMode(BaseTest):
         """
         Test that the daemon, when running, detects and processes a newly arrived submission.
         """
-        config_overrides = {"qc": {"selection_strategy": {"enabled": False}}}
         stop_log_thread = threading.Event()
         log_thread = None
         process = None
 
         try:
-            process = self.start_background_process(
-                self._build_snakemake_cmd("daemon", cores=2, config_overrides=config_overrides)
-            )
+            process = self.start_background_process(self._build_snakemake_cmd("daemon", cores=2))
             log_queue = queue.Queue()
             log_thread = threading.Thread(target=log_consumer, args=(process.stdout, log_queue, stop_log_thread))
             log_thread.start()

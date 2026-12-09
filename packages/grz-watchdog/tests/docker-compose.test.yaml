@@ -2,63 +2,13 @@ x-image-def: &grz-image
   image: grz-watchdog-test-image:latest
 
 services:
-  minio:
-    image: docker.io/minio/minio:latest
-    ports:
-      - "9000:9000"
-      - "9001:9001"
+  # SeaweedFS with an S3 gateway. The tests create the buckets.
+  s3:
+    image: docker.io/chrislusf/seaweedfs:4.53
     volumes:
-      - minio_data:/data
-    environment:
-      - MINIO_ROOT_USER=minioadmin
-      - MINIO_ROOT_PASSWORD=minioadmin
-      - MINIO_TEST_USER_ACCESS_KEY=Gd4G0VqhHTmi28twgsmF
-      - MINIO_TEST_USER_SECRET_KEY=KEx8ABzui36NhyXbiQwYXxps3HahqD7EKL54v65f
-    command: server /data --console-address :9001
-#    healthcheck:
-#      test: ["CMD-SHELL", "mc ready local"]
-##      test: ["CMD-SHELL", "wget -q --spider http://localhost:9000/minio/health/live"]
-#      interval: 5s
-#      timeout: 5s
-#      retries: 30
-
-  setup-minio:
-    image: minio/mc
-    depends_on:
-      minio:
-        condition: service_started  # service_healthy
-    volumes:
-      - ./config/submitter-policy.json:/config/submitter-policy.json
-    environment:
-      - MINIO_TEST_USER_ACCESS_KEY=Gd4G0VqhHTmi28twgsmF
-      - MINIO_TEST_USER_SECRET_KEY=KEx8ABzui36NhyXbiQwYXxps3HahqD7EKL54v65f
-    entrypoint: /bin/sh
-    command: >
-      -c "
-      set -ex;
-      
-      echo 'Waiting for MinIO to be ready...';
-      until mc alias set adm http://minio:9000 minioadmin minioadmin; do
-        echo '... MinIO not ready, waiting 5s';
-        sleep 5;
-      done;
-      
-      echo 'Creating submitter policy...';
-      mc admin policy create adm submitter-policy /config/submitter-policy.json;
-
-      echo 'Creating submitter user...';
-      mc admin user add adm 'Gd4G0VqhHTmi28twgsmF' 'KEx8ABzui36NhyXbiQwYXxps3HahqD7EKL54v65f';
-      
-      echo 'Attaching submitter policy to submitter user...';
-      mc admin policy attach adm submitter-policy --user 'Gd4G0VqhHTmi28twgsmF';
-      
-      echo 'Creating buckets...';
-      mc mb --ignore-existing adm/test1;
-      mc mb --ignore-existing adm/consented;
-      mc mb --ignore-existing adm/nonconsented;
-      
-      echo 'MinIO setup complete.';
-      "
+      # The tests generate the identities: the admin, which grzctl and the tests use, and the submitter.
+      - ./generated/s3.json:/etc/seaweedfs/s3.json:ro
+    command: server -dir=/data -s3 -s3.config=/etc/seaweedfs/s3.json
 
 
   bfarm-mock-api:
@@ -87,8 +37,8 @@ services:
     <<: *grz-image
     container_name: grz-watchdog-test-runner
     depends_on:
-      setup-minio:
-        condition: service_completed_successfully
+      s3:
+        condition: service_started
       bfarm-mock-api:
         condition: service_started
     volumes:
@@ -110,19 +60,17 @@ services:
     <<: *grz-image
     container_name: grz-submitter-test-runner
     depends_on:
-      setup-minio:
-        condition: service_completed_successfully
+      s3:
+        condition: service_started
     volumes:
       - ./config:/workdir/config
       - ./config:/config
     working_dir: /workdir
+    env_file:
+      # The tests generate the S3 credentials of the submitter, which grz-cli reads from the environment.
+      - ./generated/submitter.env
     environment:
-      - GRZ_S3__ENDPOINT_URL=http://minio:9000
-      - GRZ_S3__ACCESS_KEY=Gd4G0VqhHTmi28twgsmF
-      - GRZ_S3__SECRET=KEx8ABzui36NhyXbiQwYXxps3HahqD7EKL54v65f
+      - GRZ_S3__ENDPOINT_URL=http://s3:8333
     entrypoint: /bin/sh
     command: -c 'trap "exit 0" TERM; while true; do sleep 1; done'
 
-
-volumes:
-  minio_data:

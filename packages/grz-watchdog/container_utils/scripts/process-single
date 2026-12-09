@@ -13,9 +13,10 @@ Required Arguments:
   <submission_id>     The submission id.
 
 QC Mode (optional):
-  --force-with-qc     Forces the submission to run through the QC pipeline.
-  --force-without-qc  Forces the submission to skip the QC pipeline.
-  (default)           Uses the automatic QC selection strategy defined in the main config.
+  --force-with-qc     Forces the submission to run through the QC pipeline, if it is an initial submission
+                      and no earlier run decided against it.
+  --force-without-qc  Forces the submission to skip the QC pipeline, unless an earlier run selected it.
+  (default)           Uses the automatic QC selection defined in the section 'detailed_qc' of the grzctl config.
 
 Snakemake Options:
   Any additional arguments are passed directly to the underlying snakemake command.
@@ -68,32 +69,18 @@ while (("$#")); do
 	esac
 done
 
-SNAKEMAKE_OPTS=()
-TEMP_CONFIG_FILE=""
-trap 'rm -f "$TEMP_CONFIG_FILE"' EXIT
-
+# grzctl reads detailed_qc.target_percentage from this variable instead of from its config file
 case "$qc_mode" in
 "force_with_qc")
 	echo "qc mode: forcing qc for this submission."
-	TEMP_CONFIG_FILE=$(mktemp /tmp/grz-watchdog.qc-override.XXXXXX.yaml)
-	printf '%s\n' \
-		"qc:" \
-		"  selection_strategy:" \
-		"    enabled: true" \
-		"    target_percentage: 100.0" >"$TEMP_CONFIG_FILE"
-	SNAKEMAKE_OPTS+=("--configfile" "$TEMP_CONFIG_FILE")
+	export GRZ_DETAILED_QC__TARGET_PERCENTAGE=100
 	;;
 "force_without_qc")
 	echo "qc mode: forcing no qc for this submission."
-	TEMP_CONFIG_FILE=$(mktemp /tmp/grz-watchdog.qc-override.XXXXXX.yaml)
-	printf '%s\n' \
-		"qc:" \
-		"  selection_strategy:" \
-		"    enabled: false" >"$TEMP_CONFIG_FILE"
-	SNAKEMAKE_OPTS+=("--configfile" "$TEMP_CONFIG_FILE")
+	export GRZ_DETAILED_QC__TARGET_PERCENTAGE=0
 	;;
 "auto_qc")
-	echo "qc mode: using automatic selection from main configuration."
+	echo "qc mode: using automatic selection from the grzctl configuration."
 	;;
 esac
 
@@ -103,4 +90,4 @@ echo "Processing single submission. Target: ${target_path}"
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)
 RUNNER_SCRIPT="$SCRIPT_DIR/runner.py"
-python3 "$RUNNER_SCRIPT" "${target_path}" "${SNAKEMAKE_OPTS[@]}" "${snakemake_args[@]}"
+python3 "$RUNNER_SCRIPT" "${target_path}" "${snakemake_args[@]}"
