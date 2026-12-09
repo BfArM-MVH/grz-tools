@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.5.0](https://github.com/BfArM-MVH/grz-tools/compare/grz-check-v0.4.0...grz-check-v0.5.0) (2026-12-09)
+
+
+### Features
+
+* **grz-common,grz-check:** add streaming FASTQ, BAM and checksum validators that run grz-check ([#683](https://github.com/BfArM-MVH/grz-tools/issues/683)) ([d802eae](https://github.com/BfArM-MVH/grz-tools/commit/d802eae9f758271bb64f166a1cc6bc1165510c3a))
+
+
+### Bug Fixes
+
+* **grz-common:** record only faults of the data as failed validations ([d802eae](https://github.com/BfArM-MVH/grz-tools/commit/d802eae9f758271bb64f166a1cc6bc1165510c3a))
+
+
+### Performance Improvements
+
+* **grz-check:** read a file-like input through a buffer of 8 MiB ([d802eae](https://github.com/BfArM-MVH/grz-tools/commit/d802eae9f758271bb64f166a1cc6bc1165510c3a))
+
 ## [0.4.0](https://github.com/BfArM-MVH/grz-tools/compare/grz-check-v0.3.1...grz-check-v0.4.0) (2026-08-13)
 
 

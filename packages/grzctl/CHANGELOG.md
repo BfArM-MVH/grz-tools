@@ -1,5 +1,45 @@
 # Changelog
 
+## [6.0.0](https://github.com/BfArM-MVH/grz-tools/compare/grzctl-v5.2.0...grzctl-v6.0.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* **grzctl:** a grzctl config now needs `archives.interrogation` and `detailed_qc`. A config without them fails at load time for every grzctl command, not only for `process`. So does a config whose inbox uses an archive bucket. `grzctl db should-qc` reads its salt from `detailed_qc.salt` or `--salt`, no longer from `GRZCTL_SHOULD_QC_SALT`. `grzctl decrypt` refuses a file that the download log does not record as downloaded ([#684](https://github.com/BfArM-MVH/grz-tools/issues/684)); files fetched with another tool need `--no-check-download-logs`.
+
+### Features
+
+* **grz-common,grz-db,grzctl:** Record the version of grz-cli used by the LE into the database ([#738](https://github.com/BfArM-MVH/grz-tools/issues/738)) ([bc0ca37](https://github.com/BfArM-MVH/grz-tools/commit/bc0ca3749e1691bd677a972b5520174aba37bf79))
+* **grz-common,grzctl:** download the files of a submission in parallel ([de7c9dc](https://github.com/BfArM-MVH/grz-tools/commit/de7c9dcf61ff8004a318292d6a19eb33e35bc851))
+* **grz-common,grzctl:** record every failed file of a streamed submission ([#685](https://github.com/BfArM-MVH/grz-tools/issues/685)) ([94072da](https://github.com/BfArM-MVH/grz-tools/commit/94072dac777ae0f8d81932b505c24b457f627ff4))
+* **grz-common,grzctl:** stop parallel downloads one level further on ([de7c9dc](https://github.com/BfArM-MVH/grz-tools/commit/de7c9dcf61ff8004a318292d6a19eb33e35bc851))
+* **grz-common,grzctl:** verify S3 uploads with Content-MD5 and ETags, and move S3 transfers to pipeline stages ([#684](https://github.com/BfArM-MVH/grz-tools/issues/684)) ([de7c9dc](https://github.com/BfArM-MVH/grz-tools/commit/de7c9dcf61ff8004a318292d6a19eb33e35bc851))
+* **grzctl:** add the streaming process command and detailed QC selection ([#686](https://github.com/BfArM-MVH/grz-tools/issues/686)) ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+* **grzctl:** decrypt only files that the download log records as ([de7c9dc](https://github.com/BfArM-MVH/grz-tools/commit/de7c9dcf61ff8004a318292d6a19eb33e35bc851))
+
+
+### Bug Fixes
+
+* **grz-cli,grzctl:** require grz-common 4.2 and grz-db 4.2 ([#733](https://github.com/BfArM-MVH/grz-tools/issues/733)) ([6f06c0b](https://github.com/BfArM-MVH/grz-tools/commit/6f06c0b3a7870fd70ab8022b05094dfb056f6f2d))
+* **grz-cli:** draw the progress bars with block characters ([6f06c0b](https://github.com/BfArM-MVH/grz-tools/commit/6f06c0b3a7870fd70ab8022b05094dfb056f6f2d))
+* **grz-cli:** record a grz-check read error of a file as a failed ([6f06c0b](https://github.com/BfArM-MVH/grz-tools/commit/6f06c0b3a7870fd70ab8022b05094dfb056f6f2d))
+* **grz-cli:** upload through grz-common's S3MultipartUploader ([6f06c0b](https://github.com/BfArM-MVH/grz-tools/commit/6f06c0b3a7870fd70ab8022b05094dfb056f6f2d))
+* **grz-common:** let Worker.validate pass an error that the files did ([94072da](https://github.com/BfArM-MVH/grz-tools/commit/94072dac777ae0f8d81932b505c24b457f627ff4))
+* **grz-common:** retry S3 requests in botocore's standard mode ([de7c9dc](https://github.com/BfArM-MVH/grz-tools/commit/de7c9dcf61ff8004a318292d6a19eb33e35bc851))
+* **grzctl:** ask BfArM after an interrupt while the Prüfbericht is sent ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+* **grzctl:** check the metadata version policy of the inbox in process ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+* **grzctl:** check the placeholders of detailed_qc.shell_command at ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+* **grzctl:** count the submissions of grzctl process as archived in report monitoring ([#753](https://github.com/BfArM-MVH/grz-tools/issues/753)) ([3591516](https://github.com/BfArM-MVH/grz-tools/commit/3591516d3a6b83c4297feeb081c65400118aaaac))
+* **grzctl:** decide db should-qc with the detailed_qc settings of the ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+* **grzctl:** delete stale QC prefetch copies after any failed step of ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+* **grzctl:** disable the detailed QC selection at a target of 0 in ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+* **grzctl:** do not resend a Prüfbericht after a run that stopped in ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+* **grzctl:** fail a step whose end state cannot be recorded ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+* **grzctl:** finish a clean that finds nothing left to delete ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+* **grzctl:** record the grz-cli version in grzctl process ([3591516](https://github.com/BfArM-MVH/grz-tools/commit/3591516d3a6b83c4297feeb081c65400118aaaac))
+* **grzctl:** record the upload timing in grzctl process ([3591516](https://github.com/BfArM-MVH/grz-tools/commit/3591516d3a6b83c4297feeb081c65400118aaaac))
+* **grzctl:** warn only about state transitions that the flow of the ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+
 ## [5.2.0](https://github.com/BfArM-MVH/grz-tools/compare/grzctl-v5.1.3...grzctl-v5.2.0) (2026-11-10)
 
 
