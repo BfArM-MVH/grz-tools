@@ -7,6 +7,7 @@ import json
 import logging
 import statistics
 import typing
+import zoneinfo
 from collections import defaultdict
 from enum import StrEnum
 from operator import attrgetter
@@ -38,6 +39,9 @@ from ..commands import grzctl_configuration
 from ..models.config import GrzctlConfig
 
 log = logging.getLogger(__name__)
+
+MONITORING_TIME_ZONE = "Europe/Berlin"
+"""The time zone of the months of ``report monitoring``: the GRZs and the monitoring sheet keep German time."""
 
 
 def get_submission_db_instance(db_url: str, author: Author | None = None) -> SubmissionDb:
@@ -690,14 +694,18 @@ def _monitoring_payload(
 
     Every LE in *submitter_ids* gets a row, also without submissions, so the sheet sees the month as
     complete, and every row has the same keys: a count that has nothing to count is ``0``, a statistic
-    without values ``None``. Sizes are in bytes; the sheet scales them. Months end at midnight UTC, as
-    the database timestamps are in UTC. Only the state and change-request logs are read as of the
-    month's end; QC result, size and consent are the submissions' current values.
+    without values ``None``. Sizes are in bytes; the sheet scales them. Months are calendar months in
+    German time (:data:`MONITORING_TIME_ZONE`), as in the monitoring sheet: a Prüfbericht sent at 00:30
+    on the 1st counts in the new month, although the database stores it as the evening before in UTC.
+    Only the state and change-request logs are read as of the month's end; QC result, size and consent
+    are the submissions' current values.
 
     Cumulative, so the sheet derives monthly increments from them, and something recorded late shows up
     in a later increment instead of getting lost:
 
     - ``submissions``: non-test submissions uploaded by then. An LE was active in a month if this grew.
+      The end of the upload decides where ``grzctl download`` recorded it; otherwise the stored upload
+      date does, a UTC date, which puts an upload of a month's first hour or two into the month before.
     - ``cases``: initial submissions that passed basic QC and had their Prüfbericht submitted (state
       Reported) by then. An unset QC flag counts if the submission was archived, since ``grzctl validate``
       has only set it from 2026-07 on and a failed submission is not archived. Follow-up, addition and
@@ -727,8 +735,12 @@ def _monitoring_payload(
       deviation of the upload speed of those timed uploads that finished during the month.
     """
     first, last = month_date_bounds(month.year, month.month)
-    start = datetime.datetime.combine(first, datetime.time(), datetime.UTC)
-    cutoff = datetime.datetime.combine(last + datetime.timedelta(days=1), datetime.time(), datetime.UTC)
+    # The month's ends as instants in UTC: SQLite stores the timestamps as UTC wall time without an offset.
+    zone = zoneinfo.ZoneInfo(MONITORING_TIME_ZONE)
+    start, cutoff = (
+        datetime.datetime.combine(day, datetime.time(), zone).astimezone(datetime.UTC)
+        for day in (first, last + datetime.timedelta(days=1))
+    )
     real = sa.and_(
         Submission.submitter_id.is_not(None),  # type: ignore[union-attr]
         Submission.submission_type != SubmissionType.test,  # type: ignore[arg-type]
@@ -751,7 +763,13 @@ def _monitoring_payload(
     submissions: dict[str, int] = dict(
         session.execute(
             select(Submission.submitter_id, sqlfn.count(1))
-            .where(real, Submission.submission_uploaded_date <= last)  # type: ignore[operator]
+            .where(
+                real,
+                sa.case(
+                    (Submission.upload_finished_at.is_not(None), Submission.upload_finished_at < cutoff),  # type: ignore[union-attr,operator]
+                    else_=Submission.submission_uploaded_date <= last,  # type: ignore[operator]
+                ),
+            )
             .group_by(Submission.submitter_id)
         ).all()
     )
@@ -877,7 +895,7 @@ def monitoring(ctx: click.Context, month: datetime.datetime | None, url: str | N
     --month, each run sends the running month and the one before: the month before gets its final
     figures, and its upload speed statistics still collect uploads downloaded late.
     """
-    today = datetime.datetime.now(datetime.UTC).date()  # the month ends of the report are in UTC
+    today = datetime.datetime.now(zoneinfo.ZoneInfo(MONITORING_TIME_ZONE)).date()
     if month and month.date() > today:
         raise click.BadParameter(f"{month:%Y-%m} has not begun yet.", param_hint="--month")
     months = [month.date()] if month else [today.replace(day=1) - datetime.timedelta(days=1), today]
