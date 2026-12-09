@@ -8,7 +8,7 @@ from grz_common.workers.worker import Worker
 from grz_db.models.submission import SubmissionStateEnum
 
 from ..commands import grzctl_configuration
-from ..dbcontext import DbContext
+from ..dbcontext import STEP_TRANSITIONS, DbContext
 from ..models.config import GrzctlConfig
 from .inbox_resolution import resolve_inbox
 from .paths import (
@@ -96,6 +96,7 @@ def encrypt(  # noqa: PLR0913, PLR0917
         submission_id=submission_id,
         start_state=SubmissionStateEnum.ENCRYPTING,
         end_state=SubmissionStateEnum.ENCRYPTED,
+        transitions=STEP_TRANSITIONS,
         enabled=update_db,
     ) as db_context:
         submitter_id = submission.metadata.content.submission.submitter_id

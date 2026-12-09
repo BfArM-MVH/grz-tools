@@ -38,6 +38,12 @@ Run `uv run tox` while inside a specific package directory to run that package's
 Tests run across all cores by default, through pytest-xdist.
 Pass `-n0` to run them in one process, which a debugger needs and which restores per-test output order.
 
+### End-to-end tests
+
+`uv run tox -e e2e` takes small submissions from the upload with `grz-cli` through `grzctl process`, against S3 in a container.
+It needs docker or podman, and the default `pytest` run skips it.
+[tests/e2e/README.md](tests/e2e/README.md) describes the scenarios and how to add one.
+
 ### Database tests
 
 Database tests should use the fixtures from `grz_db.testing` (`db` is the usual entry point) rather than constructing their own engine.
@@ -156,10 +162,11 @@ When you raise an error:
 
 S3 answers a HEAD request without a body, so botocore reports only the HTTP status as the error code.
 A `403` can then mean rejected credentials, and a `404` a missing bucket.
-For these two codes, `grz_common.transfer.head_object()` sends a GET request for the first byte of the object and sorts the error code of that answer.
-Downloads and uploads start with `head_object()`, so their first request already tells a faulty setup from a missing object.
+For these two codes, `grz_common.transfer.head_object()` sends a GET request without a `Range` header and sorts the error code of that answer.
+Uploads and the download of `metadata.json` start with `head_object()`, so their first request already tells a faulty setup from a missing object.
+File downloads start with the GET request of `S3Downloader`, whose answer carries the real error code.
 
-The upload worker takes the error code from the `ClientError` that `S3Transfer` wraps in `S3UploadFailedError`.
+`S3MultipartUploader` calls the S3 client itself, so every error it gets is a `ClientError` with the error code.
 
 ## Static type checking
 

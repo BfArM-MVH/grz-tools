@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X
 
 from ..models.identifiers import IdentifiersModel
 from ..models.s3 import S3Options
-from ..progress import EncryptionState, FileProgressLogger, ValidationState
+from ..progress import DownloadState, EncryptionState, FileProgressLogger, ValidationState
 from ..transfer import s3_errors
 from .download import S3BotoDownloadWorker
 from .submission import EncryptedSubmission, Submission
@@ -119,29 +119,23 @@ class Worker:
             self.progress_file_checksum_validation.unlink(missing_ok=True)
             self.progress_file_sequencing_data_validation.unlink(missing_ok=True)
 
-        try:
-            self.__log.info("Starting file validation with `grz-check`...")
-            errors = list(
-                submission.validate_files(
-                    checksum_progress_file=self.progress_file_checksum_validation,
-                    seq_data_progress_file=self.progress_file_sequencing_data_validation,
-                    threads=self._threads,
-                    no_mmap=no_mmap,
-                )
+        self.__log.info("Starting file validation with `grz-check`...")
+        # grz-check reports a broken file as a failed validation. Any other error, such as a full
+        # disk, is no fault of the submitter, so it passes unwrapped and records ``unknown``.
+        errors = list(
+            submission.validate_files(
+                checksum_progress_file=self.progress_file_checksum_validation,
+                seq_data_progress_file=self.progress_file_sequencing_data_validation,
+                threads=self._threads,
+                no_mmap=no_mmap,
             )
-            if errors:
-                error_msg = "\n".join(["File validation failed! Errors:", *errors])
-                self.__log.error(error_msg)
-                raise grzexc.SubmissionValidationError(error_msg)
-            else:
-                self.__log.info("File validation successful!")
-        except grzexc.GrzError:
-            # already logged and typed above, so wrapping it again would log and double-report it
-            raise
-        except Exception as e:
-            error_msg = f"Validation failed due to an error: {e}"
+        )
+        if errors:
+            error_msg = "\n".join(["File validation failed! Errors:", *errors])
             self.__log.error(error_msg)
-            raise grzexc.SubmissionValidationError(error_msg) from e
+            raise grzexc.SubmissionValidationError(error_msg)
+        else:
+            self.__log.info("File validation successful!")
 
     def encrypt(
         self,
@@ -211,15 +205,52 @@ class Worker:
 
         return encrypted_submission
 
-    def decrypt(self, recipient_private_key: X25519PrivateKey, force: bool = False) -> Submission:
+    def decrypt(
+        self, recipient_private_key: X25519PrivateKey, force: bool = False, check_download_logs: bool = True
+    ) -> Submission:
         """
         Decrypt this submission with a private key using Crypt4Gh.
 
+        A file that the download did not complete would fail to decrypt as if the submitter had sent it broken.
+        So with ``check_download_logs``, the download log has to record each encrypted file as downloaded.
+        The log is keyed on the size and modification time of each file, so a file changed since has no record.
+
         :param recipient_private_key: The private key of the recipient.
         :param force: Force decryption of already decrypted files
+        :param check_download_logs: Check the download log before decrypting.
         :return: Submission instance
+        :raises IncompleteSubmissionError: If ``check_download_logs`` is set and the download log does not record
+            every encrypted file as downloaded.
         """
         encrypted_submission = self.parse_encrypted_submission()
+
+        if check_download_logs:
+            download_progress_logger = FileProgressLogger[DownloadState](self.progress_file_download)
+            undownloaded_files = []
+
+            self.__log.info("Verifying download status of all submission files…")
+            for file_path, file_metadata in encrypted_submission.encrypted_files.items():
+                state = download_progress_logger.get_state(file_path, file_metadata)
+                if (
+                    not state
+                    or not state.get("download_successful", False)
+                    or state.get("submission_id") != encrypted_submission.submission_id
+                ):
+                    undownloaded_files.append(str(file_path))
+
+            if undownloaded_files:
+                failed_files = "\n - ".join(undownloaded_files)
+                error_msg = (
+                    f"Will not decrypt, as the download log '{self.progress_file_download}' does not record "
+                    "the following files as downloaded, or they changed since:\n"
+                    f"{failed_files}\n"
+                    "Please re-run the 'download' command and try again. "
+                    "For files that the 'download' command did not fetch, pass --no-check-download-logs."
+                )
+                self.__log.error(error_msg)
+                raise grzexc.IncompleteSubmissionError(error_msg)
+
+            self.__log.info("All files verified as successfully downloaded.")
 
         if force:
             # delete the log file if it exists

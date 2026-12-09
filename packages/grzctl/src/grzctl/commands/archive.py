@@ -8,7 +8,7 @@ from grz_common.workers.worker import Worker
 from grz_db.models.submission import SubmissionStateEnum
 
 from ..commands import grzctl_configuration
-from ..dbcontext import DbContext
+from ..dbcontext import STEP_TRANSITIONS, DbContext
 from ..models.config import GrzctlConfig
 from .paths import encrypted_files_dir_option, logs_dir_option, metadata_dir_option, resolve_dirs, submission_dir_option
 
@@ -75,6 +75,7 @@ def archive(  # noqa: PLR0913, PLR0917
         submission_id=submission_id,
         start_state=SubmissionStateEnum.ARCHIVING,
         end_state=SubmissionStateEnum.ARCHIVED,
+        transitions=STEP_TRANSITIONS,
         enabled=update_db,
     ):
         worker_inst.archive(archive_s3)
