@@ -1,0 +1,76 @@
+x-image-def: &grz-image
+  image: grz-watchdog-test-image:latest
+
+services:
+  # SeaweedFS with an S3 gateway. The tests create the buckets.
+  s3:
+    image: docker.io/chrislusf/seaweedfs:4.53
+    volumes:
+      # The tests generate the identities: the admin, which grzctl and the tests use, and the submitter.
+      - ./generated/s3.json:/etc/seaweedfs/s3.json:ro
+    command: server -dir=/data -s3 -s3.config=/etc/seaweedfs/s3.json
+
+
+  bfarm-mock-api:
+    build:
+      context: ./mock_api
+    hostname: bfarm-mock-api
+    volumes:
+      - ./generated/cert.pem:/app/cert.pem:ro
+      - ./generated/key.pem:/app/key.pem:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail http://localhost:5000/token || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+
+  builder:
+    <<: *grz-image
+    build:
+      context: ../../..
+      dockerfile: ./packages/grz-watchdog/Dockerfile
+    command: ["echo", "Build complete."]
+
+  grz-watchdog:
+    <<: *grz-image
+    container_name: grz-watchdog-test-runner
+    depends_on:
+      s3:
+        condition: service_started
+      bfarm-mock-api:
+        condition: service_started
+    volumes:
+      - ./config:/workdir/config
+      - ./config:/config
+      - ./generated/cert.pem:/workdir/config/cert.pem:ro
+    working_dir: /workdir
+    environment:
+      - PYTHONUNBUFFERED=1
+      - GRZ_PRUEFBERICHT_MOCK=true
+      - GRZ_WATCHDOG_WORKDIR=/workdir
+      - GRZ_WATCHDOG_SNAKEFILE=/grz-watchdog/workflow/Snakefile
+      - GRZ_WATCHDOG_SNAKEMAKE_PROFILE=/grz-watchdog/workflow/profiles/test
+    # Keep the service alive for testing after startup
+    entrypoint: /bin/sh
+    command: -c 'trap "exit 0" TERM; while true; do sleep 1; done'
+
+  grz-submitter:
+    <<: *grz-image
+    container_name: grz-submitter-test-runner
+    depends_on:
+      s3:
+        condition: service_started
+    volumes:
+      - ./config:/workdir/config
+      - ./config:/config
+    working_dir: /workdir
+    env_file:
+      # The tests generate the S3 credentials of the submitter, which grz-cli reads from the environment.
+      - ./generated/submitter.env
+    environment:
+      - GRZ_S3__ENDPOINT_URL=http://s3:8333
+    entrypoint: /bin/sh
+    command: -c 'trap "exit 0" TERM; while true; do sleep 1; done'
+
