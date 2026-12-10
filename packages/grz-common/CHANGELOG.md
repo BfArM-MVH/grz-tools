@@ -1,5 +1,32 @@
 # Changelog
 
+## [4.2.0](https://github.com/BfArM-MVH/grz-tools/compare/grz-common-v4.1.0...grz-common-v4.2.0) (2026-12-09)
+
+
+### Features
+
+* **grz-common,grz-check:** add streaming FASTQ, BAM and checksum validators that run grz-check ([#683](https://github.com/BfArM-MVH/grz-tools/issues/683)) ([d802eae](https://github.com/BfArM-MVH/grz-tools/commit/d802eae9f758271bb64f166a1cc6bc1165510c3a))
+* **grz-common,grz-db,grzctl:** Record the version of grz-cli used by the LE into the database ([#738](https://github.com/BfArM-MVH/grz-tools/issues/738)) ([bc0ca37](https://github.com/BfArM-MVH/grz-tools/commit/bc0ca3749e1691bd677a972b5520174aba37bf79))
+* **grz-common,grzctl:** download the files of a submission in parallel ([de7c9dc](https://github.com/BfArM-MVH/grz-tools/commit/de7c9dcf61ff8004a318292d6a19eb33e35bc851))
+* **grz-common,grzctl:** record every failed file of a streamed submission ([#685](https://github.com/BfArM-MVH/grz-tools/issues/685)) ([94072da](https://github.com/BfArM-MVH/grz-tools/commit/94072dac777ae0f8d81932b505c24b457f627ff4))
+* **grz-common,grzctl:** stop parallel downloads one level further on ([de7c9dc](https://github.com/BfArM-MVH/grz-tools/commit/de7c9dcf61ff8004a318292d6a19eb33e35bc851))
+* **grz-common,grzctl:** verify S3 uploads with Content-MD5 and ETags, and move S3 transfers to pipeline stages ([#684](https://github.com/BfArM-MVH/grz-tools/issues/684)) ([de7c9dc](https://github.com/BfArM-MVH/grz-tools/commit/de7c9dcf61ff8004a318292d6a19eb33e35bc851))
+* **grz-common:** add a streaming pipeline with crypt4gh transforms and progress tracking ([#700](https://github.com/BfArM-MVH/grz-tools/issues/700)) ([db49151](https://github.com/BfArM-MVH/grz-tools/commit/db491517436a552be83b812e2b0cdf3287052303))
+* **grz-common:** draw progress bars with ░▒█ ([db49151](https://github.com/BfArM-MVH/grz-tools/commit/db491517436a552be83b812e2b0cdf3287052303))
+* **grzctl:** decrypt only files that the download log records as ([de7c9dc](https://github.com/BfArM-MVH/grz-tools/commit/de7c9dcf61ff8004a318292d6a19eb33e35bc851))
+
+
+### Bug Fixes
+
+* **grz-common:** let Worker.validate pass an error that the files did ([94072da](https://github.com/BfArM-MVH/grz-tools/commit/94072dac777ae0f8d81932b505c24b457f627ff4))
+* **grz-common:** record only faults of the data as failed validations ([d802eae](https://github.com/BfArM-MVH/grz-tools/commit/d802eae9f758271bb64f166a1cc6bc1165510c3a))
+* **grz-common:** retry S3 requests in botocore's standard mode ([de7c9dc](https://github.com/BfArM-MVH/grz-tools/commit/de7c9dcf61ff8004a318292d6a19eb33e35bc851))
+
+
+### Performance Improvements
+
+* **grz-check:** read a file-like input through a buffer of 8 MiB ([d802eae](https://github.com/BfArM-MVH/grz-tools/commit/d802eae9f758271bb64f166a1cc6bc1165510c3a))
+
 ## [4.1.0](https://github.com/BfArM-MVH/grz-tools/compare/grz-common-v4.0.3...grz-common-v4.1.0) (2026-11-10)
 
 
