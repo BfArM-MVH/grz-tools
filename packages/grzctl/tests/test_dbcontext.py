@@ -9,7 +9,12 @@ from grz_common.interrupt import TerminateInterrupt
 from grz_common.pipeline.components import DataValidationError, UploadIntegrityError
 from grz_common.pipeline.context import FileError
 from grz_common.workers.submission import SubmissionMetadata
-from grz_db.errors import DuplicateInitialSubmissionError, DuplicateTanGError, SubmissionNotFoundError
+from grz_db.errors import (
+    DatabaseConfigurationError,
+    DuplicateInitialSubmissionError,
+    DuplicateTanGError,
+    SubmissionNotFoundError,
+)
 from grz_db.models.submission import RETIRED_FAILURE_REASONS, FailureReasonEnum, SubmissionStateEnum
 from grzctl.dbcontext import PROCESS_TRANSITIONS, STEP_TRANSITIONS, DbContext, FilesFailedError, Transitions
 from pydantic import ValidationError
@@ -58,6 +63,7 @@ class TestMapExceptionToFailureReason:
             (grzexc.UploadError("failed"), FailureReasonEnum.TRANSFER_ERROR),
             (UploadIntegrityError("failed"), FailureReasonEnum.TRANSFER_ERROR),
             (grzexc.ConfigurationError("failed"), FailureReasonEnum.CONFIGURATION_ERROR),
+            (DatabaseConfigurationError("failed"), FailureReasonEnum.CONFIGURATION_ERROR),
             (grzexc.PruefberichtGenerationError("failed"), FailureReasonEnum.PRUEFBERICHT_GENERATION_ERROR),
             (grzexc.PruefberichtRejectedError("failed"), FailureReasonEnum.PRUEFBERICHT_REJECTED),
             (KeyboardInterrupt(), FailureReasonEnum.INTERRUPTED),

@@ -6,7 +6,12 @@ from typing import Any
 
 import grz_common.exceptions as grzexc
 from grz_common.pipeline.context import FileError
-from grz_db.errors import DuplicateInitialSubmissionError, DuplicateTanGError, SubmissionNotFoundError
+from grz_db.errors import (
+    DatabaseConfigurationError,
+    DuplicateInitialSubmissionError,
+    DuplicateTanGError,
+    SubmissionNotFoundError,
+)
 from grz_db.models.author import Author
 from grz_db.models.submission import (
     FailureReasonEnum,
@@ -33,6 +38,7 @@ _FAILURE_REASONS: dict[type[BaseException], FailureReasonEnum] = {
     grzexc.SubmissionCleanedError: FailureReasonEnum.SUBMISSION_CLEANED,
     KeyboardInterrupt: FailureReasonEnum.INTERRUPTED,
     grzexc.ConfigurationError: FailureReasonEnum.CONFIGURATION_ERROR,
+    DatabaseConfigurationError: FailureReasonEnum.CONFIGURATION_ERROR,
     grzexc.TransferError: FailureReasonEnum.TRANSFER_ERROR,
     grzexc.EncryptionError: FailureReasonEnum.ENCRYPTION_ERROR,
     grzexc.DetailedQCError: FailureReasonEnum.DETAILED_QC_ERROR,

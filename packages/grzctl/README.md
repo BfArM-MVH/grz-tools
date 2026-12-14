@@ -61,3 +61,8 @@ They are never written back to YAML, and `grzctl dump-config` prints `**********
 When a passphrase is not configured for a key, `grzctl process` falls back to the standard crypt4gh environment variable `C4GH_PASSPHRASE`.
 If that is also unset, you will be prompted interactively.
 Prefer an explicit `grz_...__private_key_passphrase` environment variable (or the `private_key_passphrase` config key) for automated runs.
+
+The private key of the DB author (`db.author`) has no `C4GH_PASSPHRASE` fallback.
+A key without passphrase loads without asking, so a run without a terminal (cron, systemd, CI, a container) does not wait for input.
+An encrypted key needs `db.author.private_key_passphrase` (environment variable `GRZ_DB__AUTHOR__PRIVATE_KEY_PASSPHRASE`).
+Only on a terminal does grzctl ask for a missing passphrase; otherwise it stops with an error that names the setting.

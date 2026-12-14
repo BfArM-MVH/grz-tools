@@ -14,6 +14,7 @@ import yaml
 from grz_common.cli import FILE_R_E, OrderedGroup
 from grz_common.interrupt import TerminateInterrupt
 from grz_common.logging import setup_cli_logging
+from grz_db.errors import DatabaseConfigurationError
 
 from . import get_versions
 from .commands.archive import archive
@@ -142,7 +143,7 @@ def main():
     cli = build_cli()
     try:
         cli()
-    except grzexc.GrzError as e:
+    except (grzexc.GrzError, DatabaseConfigurationError) as e:
         # an expected failure, such as an invalid metadata.json: log its message, not a traceback
         log.error(e)
         sys.exit(1)
