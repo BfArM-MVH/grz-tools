@@ -873,6 +873,11 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/f6/b6/a1faf3a27ae9405fb34b1713cc73b2d8a26b04d5c561578fa2e6ef3e5bb9/cryptography-50.0.2-cp39-abi3-win_amd64.whl", hash = "sha256:4e81d95e5bafc2d6e34e4bed780e53e4d5b9a2f928573428aa4d35fbec1eb0de", size = 3854095, upload-time = "2026-09-30T15:29:46.782Z" },
 ]
 
+[package.optional-dependencies]
+ssh = [
+    { name = "bcrypt" },
+]
+
 [[package]]
 name = "distlib"
 version = "0.4.4"
@@ -1152,7 +1157,7 @@ name = "grz-db"
 source = { editable = "packages/grz-db" }
 dependencies = [
     { name = "alembic", extra = ["tz"] },
-    { name = "cryptography" },
+    { name = "cryptography", extra = ["ssh"] },
     { name = "grz-pydantic-models" },
     { name = "psycopg", extra = ["binary"] },
     { name = "sqlmodel" },
@@ -1183,7 +1188,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "alembic", extras = ["tz"], specifier = ">=1.16.1" },
-    { name = "cryptography", specifier = "~=50.0.1" },
+    { name = "cryptography", extras = ["ssh"], specifier = "~=50.0.1" },
     { name = "grz-pydantic-models", editable = "packages/grz-pydantic-models" },
     { name = "psycopg", extras = ["binary"], specifier = "~=3.2" },
     { name = "pytest", marker = "extra == 'testing'" },
