@@ -12,6 +12,11 @@ from ..errors import DatabaseConfigurationError
 log = logging.getLogger(__name__)
 
 
+def _has_terminal() -> bool:
+    """Whether the passphrase can be asked for, which it can if stdin is a terminal."""
+    return sys.stdin.isatty()
+
+
 class Author:
     def __init__(self, name: str, private_key_bytes: bytes, private_key_passphrase: str | None):
         self.name = name
@@ -45,7 +50,7 @@ class Author:
     def _load_encrypted_private_key(self) -> SSHPrivateKeyTypes:
         passphrase = self.private_key_passphrase  # empty counts as not configured
         if not passphrase:
-            if not sys.stdin.isatty():
+            if not _has_terminal():
                 raise DatabaseConfigurationError(
                     f"The private key of GRZ DB author '{self.name}' is encrypted, but no passphrase is configured "
                     "and there is no terminal to ask on. Set db.author.private_key_passphrase "

@@ -198,8 +198,10 @@ class DbContext:
         and ``UPLOADING``, the submission is automatically created and the transition proceeds;
       - otherwise: ``SubmissionNotFoundError`` is raised immediately.
 
-    Errors raised inside ``__enter__`` (other than ``SubmissionNotFoundError``) are
-    wrapped in ``RuntimeError`` so callers always receive a consistent exception type.
+    Errors raised inside ``__enter__`` are wrapped in ``RuntimeError``, except for
+    ``SubmissionNotFoundError`` and ``DatabaseConfigurationError``. The latter is the setup being wrong,
+    such as an encrypted author key without a passphrase on a run without a terminal,
+    so its message reaches the user as it is, not as a failure to connect.
 
     Example::
 
@@ -269,7 +271,7 @@ class DbContext:
             log.debug(f"Updating submission {self.submission_id} state to {self.start_state.name}")
             self.db.update_submission_state(self.submission_id, self.start_state, grzctl_versions=self.grzctl_versions)
 
-        except SubmissionNotFoundError:
+        except (SubmissionNotFoundError, DatabaseConfigurationError):
             raise
         except Exception as e:
             raise RuntimeError("Failed to connect to DB") from e

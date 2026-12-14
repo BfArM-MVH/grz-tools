@@ -43,12 +43,12 @@ def prompts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 @pytest.fixture
 def no_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    monkeypatch.setattr("grz_db.models.author._has_terminal", lambda: False)
 
 
 @pytest.fixture
 def terminal(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("grz_db.models.author._has_terminal", lambda: True)
 
 
 def _same_key(loaded: Ed25519PrivateKey, key: Ed25519PrivateKey) -> bool:

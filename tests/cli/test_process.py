@@ -36,6 +36,7 @@ import responses
 import yaml
 from grz_common.models.version import VERSION_FILE_KEY, VersionFile
 from grz_common.transfer import MISSING_GRZ_CLI_VERSION, get_upload_timing
+from grz_db.errors import DatabaseConfigurationError
 from grz_db.models.submission import FailureReasonEnum, SubmissionDb, SubmissionStateEnum, SubmissionStateLog
 from grz_pydantic_models.submission.metadata import REDACTED_TAN
 from grzctl.commands import inbox_resolution
@@ -2679,8 +2680,38 @@ class TestProcessAuthorKey:
         config_file.write_text(yaml.dump(process_config_content))
         prompts = []
         monkeypatch.setattr(grz_db.models.author, "getpass", lambda prompt=None: prompts.append(prompt) or "test")
+        # the author's key is encrypted, and grzctl only asks for its passphrase on a terminal
+        monkeypatch.setattr(grz_db.models.author, "_has_terminal", lambda: True)
 
         result = _run_process(config_file, sid, working_dir_path)
 
         assert result.exit_code == 0, f"Process failed: {result.output}"
         assert len(prompts) == 1, f"the run asked for the passphrase {len(prompts)} times: {prompts}"
+
+    def test_the_run_without_terminal_stops_at_the_start_and_names_the_setting(
+        self,
+        s3_buckets,
+        monkeypatch,
+        tmp_path,
+        process_config_content,
+        working_dir_path,
+    ):
+        """No passphrase and no terminal: the run neither waits for input nor fails with a bare "Failed to connect"."""
+        sid = self.SUBMISSION_ID
+        upload_submission_to_inbox(s3_buckets["inbox"], sid)
+        del process_config_content["db"]["author"]["private_key_passphrase"]
+        config_file = tmp_path / "config.process.no-passphrase.yaml"
+        config_file.write_text(yaml.dump(process_config_content))
+
+        def prompt(*args, **kwargs):
+            raise AssertionError("the passphrase prompt must not open")
+
+        monkeypatch.setattr(grz_db.models.author, "getpass", prompt)
+        monkeypatch.setattr(grz_db.models.author, "_has_terminal", lambda: False)
+
+        result = _run_process(config_file, sid, working_dir_path)
+
+        assert result.exit_code != 0
+        assert isinstance(result.exception, DatabaseConfigurationError), repr(result.exception)
+        assert "db.author.private_key_passphrase" in str(result.exception)
+        assert "GRZ_DB__AUTHOR__PRIVATE_KEY_PASSPHRASE" in str(result.exception)

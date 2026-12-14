@@ -1,5 +1,6 @@
 import logging
 import subprocess
+from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import MagicMock
 
@@ -305,6 +306,51 @@ class TestDbContextFailureReason:
             ctx.__exit__(None, None, None)
 
         assert f"grzctl db submission update {ctx.submission_id} encrypted" in caplog.text
+
+
+class TestEnter:
+    """Entering the context signs the start state, which is the first use of the author's key."""
+
+    @staticmethod
+    def _entering(mock_db, error: Exception) -> DbContext:
+        context = DbContext(
+            configuration={},
+            submission_id="123_2025-01-01_00000000",
+            start_state=SubmissionStateEnum.PROCESSING,
+            end_state=SubmissionStateEnum.PROCESSED,
+            transitions=PROCESS_TRANSITIONS,
+            enabled=True,
+        )
+        # the cached properties, set directly so that no configuration has to be parsed
+        context.__dict__["config"] = SimpleNamespace(db=SimpleNamespace(database_url="sqlite://", signing_author=None))
+        mock_db.update_submission_state.side_effect = error
+        return context
+
+    def test_a_database_configuration_error_reaches_the_caller_as_it_is(self, mock_db):
+        """It is not a failure to connect: the message names the setting to change, and must stay the headline."""
+        error = DatabaseConfigurationError("The private key is encrypted. Set db.author.private_key_passphrase.")
+        context = self._entering(mock_db, error)
+
+        with (
+            mock.patch("grzctl.dbcontext.get_submission_db_instance", return_value=mock_db),
+            mock.patch.object(DbContext, "_check_prerequisites"),
+            pytest.raises(DatabaseConfigurationError) as exc_info,
+        ):
+            context.__enter__()
+
+        assert exc_info.value is error
+
+    def test_any_other_error_is_still_a_failure_to_connect(self, mock_db):
+        context = self._entering(mock_db, ConnectionError("refused"))
+
+        with (
+            mock.patch("grzctl.dbcontext.get_submission_db_instance", return_value=mock_db),
+            mock.patch.object(DbContext, "_check_prerequisites"),
+            pytest.raises(RuntimeError, match="Failed to connect to DB") as exc_info,
+        ):
+            context.__enter__()
+
+        assert isinstance(exc_info.value.__cause__, ConnectionError)
 
 
 class TestCheckPrerequisites:
