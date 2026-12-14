@@ -1,5 +1,32 @@
 # Changelog
 
+## [5.0.0](https://github.com/BfArM-MVH/grz-tools/compare/grz-db-v4.1.0...grz-db-v5.0.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* **grzctl:** a grzctl config now needs `archives.interrogation` and `detailed_qc`. A config without them fails at load time for every grzctl command, not only for `process`. So does a config whose inbox uses an archive bucket. `grzctl db should-qc` reads its salt from `detailed_qc.salt` or `--salt`, no longer from `GRZCTL_SHOULD_QC_SALT`. `grzctl decrypt` refuses a file that the download log does not record as downloaded ([#684](https://github.com/BfArM-MVH/grz-tools/issues/684)); files fetched with another tool need `--no-check-download-logs`.
+
+### Features
+
+* **grz-common,grz-db,grzctl:** Record the version of grz-cli used by the LE into the database ([#738](https://github.com/BfArM-MVH/grz-tools/issues/738)) ([bc0ca37](https://github.com/BfArM-MVH/grz-tools/commit/bc0ca3749e1691bd677a972b5520174aba37bf79))
+* **grz-db:** decide the detailed QC selection under a lock ([#729](https://github.com/BfArM-MVH/grz-tools/issues/729)) ([72d0bee](https://github.com/BfArM-MVH/grz-tools/commit/72d0beedc962312ab7cec5cc21b0ed67acabf0c3))
+* **grzctl:** add the streaming process command and detailed QC selection ([#686](https://github.com/BfArM-MVH/grz-tools/issues/686)) ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+
+
+### Bug Fixes
+
+* **grzctl:** ask BfArM after an interrupt while the Prüfbericht is sent ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+* **grzctl:** check the metadata version policy of the inbox in process ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+* **grzctl:** check the placeholders of detailed_qc.shell_command at ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+* **grzctl:** decide db should-qc with the detailed_qc settings of the ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+* **grzctl:** delete stale QC prefetch copies after any failed step of ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+* **grzctl:** disable the detailed QC selection at a target of 0 in ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+* **grzctl:** do not resend a Prüfbericht after a run that stopped in ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+* **grzctl:** fail a step whose end state cannot be recorded ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+* **grzctl:** finish a clean that finds nothing left to delete ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+* **grzctl:** warn only about state transitions that the flow of the ([acc7efc](https://github.com/BfArM-MVH/grz-tools/commit/acc7efc259d5f8de3da12f807ef4e634c9ffc571))
+
 ## [4.1.0](https://github.com/BfArM-MVH/grz-tools/compare/grz-db-v4.0.1...grz-db-v4.1.0) (2026-11-10)
 
 
