@@ -6,7 +6,7 @@ from unittest.mock import patch
 import boto3
 import grz_common.exceptions as grzexc
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, EndpointConnectionError
 from grz_common.models.s3 import S3Options
 from grz_common.models.version import VERSION_FILE_KEY, VersionFile
 from grz_common.utils.version_check import check_metadata_version_and_exit_if_needed
@@ -44,23 +44,42 @@ def test_a_missing_version_file_is_a_grz_error_with_a_single_line_message(inbox,
     assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
 
 
-def test_an_unreadable_version_file_is_a_grz_error_that_logs_nothing_itself(s3_options, caplog):
-    """A refused request fails the run with its message alone."""
-    denied = ClientError({"Error": {"Code": "AccessDenied", "Message": "denied"}}, "GetObject")
+class _FailingClient:
+    def __init__(self, error: Exception):
+        self.error = error
 
-    class Client:
-        def get_object(self, **_kwargs):
-            raise denied
+    def get_object(self, **_kwargs):
+        raise self.error
 
+
+def _client_error(code: str) -> ClientError:
+    return ClientError({"Error": {"Code": code, "Message": code}}, "GetObject")
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (_client_error("InvalidAccessKeyId"), grzexc.ConfigurationError),
+        (_client_error("NoSuchBucket"), grzexc.ConfigurationError),
+        # S3 also answers AccessDenied for a missing object if the credentials may not list the bucket
+        (_client_error("AccessDenied"), grzexc.DownloadError),
+        (_client_error("InternalError"), grzexc.DownloadError),
+        (EndpointConnectionError(endpoint_url="https://example.invalid"), grzexc.DownloadError),
+    ],
+)
+def test_a_failed_read_is_the_failure_of_the_s3_client_not_a_missing_version_file(s3_options, caplog, error, expected):
+    """Only NoSuchKey means that the file is missing. Any other S3 error is classified as elsewhere."""
     with (
-        patch("grz_common.models.version.init_s3_client", return_value=Client()),
+        patch("grz_common.models.version.init_s3_client", return_value=_FailingClient(error)),
         caplog.at_level(logging.DEBUG),
-        pytest.raises(grzexc.VersionFileAccessError) as excinfo,
+        pytest.raises(grzexc.GrzError) as excinfo,
     ):
         VersionFile.from_s3(s3_options, VERSION_FILE_KEY)
 
-    assert isinstance(excinfo.value, grzexc.GrzError)
-    assert "AccessDenied" in str(excinfo.value)
+    assert isinstance(excinfo.value, expected)
+    assert not isinstance(excinfo.value, grzexc.VersionFileError)
+    assert f"s3://{BUCKET}/{VERSION_FILE_KEY}" in str(excinfo.value)
+    assert "\n" not in str(excinfo.value)
     assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
 
 

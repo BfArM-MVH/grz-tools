@@ -35,15 +35,11 @@ class ConfigurationError(GrzError):
 
 
 class VersionFileError(ConfigurationError):
-    """The version policy of the inbox cannot be read, so the inbox is not set up as expected."""
+    """The inbox holds no usable version policy."""
 
 
 class VersionFileNotFoundError(VersionFileError):
     """The inbox has no version file. The GDC publishes it with ``grzctl inbox push-version``."""
-
-
-class VersionFileAccessError(VersionFileError):
-    """The version file cannot be read, for example because the credentials lack the permission."""
 
 
 class VersionFileValidationError(VersionFileError):
