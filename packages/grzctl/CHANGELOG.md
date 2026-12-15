@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.0.1](https://github.com/BfArM-MVH/grz-tools/compare/grzctl-v6.0.0...grzctl-v6.0.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **grzctl:** require grz-db 5 ([#786](https://github.com/BfArM-MVH/grz-tools/issues/786)) ([7dd9ec3](https://github.com/BfArM-MVH/grz-tools/commit/7dd9ec36cfef782da51782f3a2f70b862ad61874))
+
 ## [6.0.0](https://github.com/BfArM-MVH/grz-tools/compare/grzctl-v5.2.0...grzctl-v6.0.0) (2026-12-09)
 
 
