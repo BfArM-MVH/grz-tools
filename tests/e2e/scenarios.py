@@ -287,10 +287,11 @@ SCENARIOS = (
     ),
     Scenario(
         id="duplicate-initial",
-        description="The case already has an initial submission that passed basic QC.",
+        description="The case already has an initial submission that passed basic QC. "
+        "download rejects it before any file is transferred.",
         earlier=(Submission("panel", metadata=(initial,)),),
         submission=Submission("panel", metadata=(initial,)),
-        runs=(Run(fails_at="validate"),),
+        runs=(Run(fails_at="download"),),
         outcome=Outcome(failure_reason="duplicate_initial"),
     ),
     Scenario(
