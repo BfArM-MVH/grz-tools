@@ -1,24 +1,20 @@
 name: "Conventional commit PRs"
 
-# SECURITY NOTE: this workflow runs on `pull_request_target`, so it executes in
-# the context of the BASE branch with a token that is available even when the
-# pull request comes from a fork.
+# This workflow runs on `pull_request`, not `pull_request_target`.
+# GitHub has blocked `pull_request_target` in public repositories by default
+# since 2026-12-02. Runs on that trigger end in a startup failure, see
+# https://gh.io/securely-using-pull_request_target
 #
-# That is only safe because this workflow:
-#   - never checks out or executes PR code (no actions/checkout),
-#   - never interpolates PR-controlled data (title, body, branch name) into a
-#     `run:` script; the only expression used in one is `needs.main.result`,
-#     which is a fixed enum,
-#   - grants nothing by default (`permissions: {}` below), so the job that
-#     needs the PR title opts in to `pull-requests: read` and nothing else.
+# `pull_request` also works for pull requests from forks. A fork's run gets a
+# read-only GITHUB_TOKEN, and validating the title only reads the pull request.
+# Anything that writes to the pull request would fail for forks on this
+# trigger, such as the action's `wip` option.
 #
-# DO NOT add a checkout of PR code, or run any PR-provided content, here. Doing
-# so would let a fork execute arbitrary code with write access to this
-# repository (a "pwn request"). If code from a PR ever needs to be tested, use
-# a separate workflow on the plain `pull_request` trigger.
+# The workflow file comes from the pull request itself, so a pull request can
+# change its own title check. Check the title when merging.
 
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
       - edited
@@ -44,7 +40,7 @@ jobs:
     permissions:
       pull-requests: read
     steps:
-      - uses: amannn/action-semantic-pull-request@2252a14e810aa9b85c2d560bd7070c802206ecf6 # v6.1.2
+      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
         with:
           # Dependabot picks its own scope: "deps" when the PR touches a runtime
           # dependency, "deps-dev" when every package in it comes from a

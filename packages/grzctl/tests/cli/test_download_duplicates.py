@@ -104,6 +104,7 @@ def harness(tmp_path: Path, migrated_database_config: GrzctlConfig) -> SimpleNam
             ),
         ):
             worker_cls.return_value.download.side_effect = fake_download
+            worker_cls.return_value.parse_submission.return_value.metadata.content = metadata
             result = invoke(
                 "download", "--submission-id", submission_id, "--output-dir", str(output_dir),
                 "--inbox", INBOX, *args,
