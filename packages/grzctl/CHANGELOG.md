@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.0.2](https://github.com/BfArM-MVH/grz-tools/compare/grzctl-v6.0.1...grzctl-v6.0.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* **grzctl:** count archived submissions as cases in report monitoring ([#789](https://github.com/BfArM-MVH/grz-tools/issues/789)) ([5d44012](https://github.com/BfArM-MVH/grz-tools/commit/5d44012f904a80fbf6d190130e71496a560831ae))
+
 ## [6.0.1](https://github.com/BfArM-MVH/grz-tools/compare/grzctl-v6.0.0...grzctl-v6.0.1) (2026-12-15)
 
 
