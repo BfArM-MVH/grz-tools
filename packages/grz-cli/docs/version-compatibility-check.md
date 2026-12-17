@@ -5,8 +5,8 @@ If your version is too old, too new, or simply behind the recommended release, y
 
 ## What happens when you run grz-cli
 
-On startup, the tool fetches a version policy from a central location and compares it against your installed version.
-Depending on the result, one of four things will happen:
+On startup, the tool reads the version policy from the file `version.json` at the root of the inbox bucket and compares it against your installed version.
+Depending on the result, one of five things will happen:
 
 | Situation                                           | What you'll see      | Does execution continue? |
 | --------------------------------------------------- | -------------------- | ------------------------ |
@@ -14,10 +14,22 @@ Depending on the result, one of four things will happen:
 | Your version works but is behind the recommendation | Warning message      | Yes                      |
 | Your version is newer than the supported maximum    | Error message        | No                       |
 | Your version is within the supported range          | Confirmation message | Yes                      |
+| The inbox has no `version.json`                     | Error message        | No                       |
 
-If no policy is currently in effect, the check is silently skipped and execution continues normally.
+If the `version.json` contains no policy that is currently in effect, the check is silently skipped and execution continues normally.
+A missing `version.json` is different: it is an error, because the tool cannot tell which versions are allowed.
 
 ## What the messages mean
+
+**"Version file not found"**
+
+The inbox has no `version.json`.
+Only the GDC can publish it, with `grzctl inbox push-version`, so contact the GDC.
+You cannot continue until it is there.
+
+```text
+Example message: Version file not found at s3://my-inbox/version.json. The GDC must publish it with `grzctl inbox push-version`.
+```
 
 **"Your grz-cli version is not supported"**
 

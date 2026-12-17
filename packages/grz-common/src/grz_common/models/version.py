@@ -4,14 +4,14 @@ import logging
 from datetime import datetime
 from typing import Any, Self
 
-import botocore
 import grz_common.exceptions as grzexc
+from botocore.exceptions import ClientError
 from grz_pydantic_models.common import as_aware_datetime
 from packaging.version import Version
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from pydantic_core import core_schema
 
-from ..transfer import init_s3_client
+from ..transfer import init_s3_client, s3_errors
 from .s3 import S3Options
 
 logger = logging.getLogger(__name__)
@@ -102,41 +102,31 @@ class VersionFile(BaseModel):
         :param version_file_key: Object key of the version file in S3.
         :returns: The validated version file.
         :raises VersionFileNotFoundError: If the version file does not exist in S3.
-        :raises VersionFileAccessError: If the version file cannot be accessed.
         :raises VersionFileValidationError: If the version file contents are invalid.
+        :raises ConfigurationError: If only a faulty setup causes the error of the S3 client, see :func:`s3_errors`.
+        :raises DownloadError: For any other error of the S3 client.
         """
+        location = f"s3://{s3_options.bucket}/{version_file_key}"
+        with s3_errors(f"Reading {location}", grzexc.DownloadError):
+            try:
+                s3_client = init_s3_client(s3_options)
+                logger.debug(f"Fetching version file: {location}")
+                with s3_client.get_object(Bucket=s3_options.bucket, Key=version_file_key)["Body"] as body:
+                    raw = body.read()
+            except ClientError as e:
+                if e.response["Error"]["Code"] != "NoSuchKey":
+                    raise
+                raise grzexc.VersionFileNotFoundError(
+                    f"Version file not found at {location}. The GDC must publish it with `grzctl inbox push-version`."
+                ) from e
+
         try:
-            s3_client = init_s3_client(s3_options)
-            logger.debug(f"Fetching version file: s3://{s3_options.bucket}/{version_file_key}")
+            version_file = cls(**json.loads(raw.decode("utf-8").strip()))
+        except (ValidationError, ValueError) as e:  # a JSONDecodeError and a UnicodeDecodeError are ValueErrors
+            raise grzexc.VersionFileValidationError(f"Invalid version file format or content: {e}") from e
 
-            response = s3_client.get_object(
-                Bucket=s3_options.bucket,
-                Key=version_file_key,
-            )
-
-            content = response["Body"].read().decode("utf-8").strip()
-            data = json.loads(content)
-
-            version_file = cls(**data)
-            logger.info("Version file retrieved and validated successfully.")
-            return version_file
-
-        except botocore.exceptions.ClientError as e:
-            error_code = e.response.get("Error", {}).get("Code")
-
-            if error_code == "NoSuchKey":
-                msg = f"Version file not found at s3://{s3_options.bucket}/{version_file_key}."
-                logger.critical(msg)
-                raise grzexc.VersionFileNotFoundError(msg) from e
-
-            msg = f"Unable to access s3://{s3_options.bucket}/{version_file_key} (Error code: {error_code})."
-            logger.error(msg, exc_info=e)
-            raise grzexc.VersionFileAccessError(msg) from e
-
-        except (ValidationError, json.JSONDecodeError, ValueError) as e:
-            msg = f"Invalid version file format or content: {e}"
-            logger.error(msg, exc_info=e)
-            raise grzexc.VersionFileValidationError(msg) from e
+        logger.info("Version file retrieved and validated successfully.")
+        return version_file
 
     @classmethod
     def read_bundled_text(cls) -> str:

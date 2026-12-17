@@ -1,19 +1,3 @@
-class VersionFileError(Exception):
-    """Base exception for version file related errors."""
-
-
-class VersionFileNotFoundError(VersionFileError):
-    """Raised when the version file is missing from S3."""
-
-
-class VersionFileAccessError(VersionFileError):
-    """Raised when the version file cannot be accessed due to permissions or network issues."""
-
-
-class VersionFileValidationError(VersionFileError):
-    """Raised when the version file content is invalid or cannot be parsed."""
-
-
 class GrzError(Exception):
     """Base of every failure that grz-tools accounts for, as opposed to a bug."""
 
@@ -48,6 +32,18 @@ class SubmissionCleanedError(GrzError):
 
 class ConfigurationError(GrzError):
     """The setup is wrong or incomplete, such as a missing key or credentials that a service rejects."""
+
+
+class VersionFileError(ConfigurationError):
+    """The inbox holds no usable version policy."""
+
+
+class VersionFileNotFoundError(VersionFileError):
+    """The inbox has no version file. The GDC publishes it with ``grzctl inbox push-version``."""
+
+
+class VersionFileValidationError(VersionFileError):
+    """The content of the version file is invalid or cannot be parsed."""
 
 
 class TransferError(GrzError):
