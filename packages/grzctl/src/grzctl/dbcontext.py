@@ -6,7 +6,12 @@ from typing import Any
 
 import grz_common.exceptions as grzexc
 from grz_common.pipeline.context import FileError
-from grz_db.errors import DuplicateInitialSubmissionError, DuplicateTanGError, SubmissionNotFoundError
+from grz_db.errors import (
+    DatabaseConfigurationError,
+    DuplicateInitialSubmissionError,
+    DuplicateTanGError,
+    SubmissionNotFoundError,
+)
 from grz_db.models.author import Author
 from grz_db.models.submission import (
     FailureReasonEnum,
@@ -33,6 +38,7 @@ _FAILURE_REASONS: dict[type[BaseException], FailureReasonEnum] = {
     grzexc.SubmissionCleanedError: FailureReasonEnum.SUBMISSION_CLEANED,
     KeyboardInterrupt: FailureReasonEnum.INTERRUPTED,
     grzexc.ConfigurationError: FailureReasonEnum.CONFIGURATION_ERROR,
+    DatabaseConfigurationError: FailureReasonEnum.CONFIGURATION_ERROR,
     grzexc.TransferError: FailureReasonEnum.TRANSFER_ERROR,
     grzexc.EncryptionError: FailureReasonEnum.ENCRYPTION_ERROR,
     grzexc.DetailedQCError: FailureReasonEnum.DETAILED_QC_ERROR,
@@ -192,8 +198,10 @@ class DbContext:
         and ``UPLOADING``, the submission is automatically created and the transition proceeds;
       - otherwise: ``SubmissionNotFoundError`` is raised immediately.
 
-    Errors raised inside ``__enter__`` (other than ``SubmissionNotFoundError``) are
-    wrapped in ``RuntimeError`` so callers always receive a consistent exception type.
+    Errors raised inside ``__enter__`` are wrapped in ``RuntimeError``, except for
+    ``SubmissionNotFoundError`` and ``DatabaseConfigurationError``. The latter is the setup being wrong,
+    such as an encrypted author key without a passphrase on a run without a terminal,
+    so its message reaches the user as it is, not as a failure to connect.
 
     Example::
 
@@ -263,7 +271,7 @@ class DbContext:
             log.debug(f"Updating submission {self.submission_id} state to {self.start_state.name}")
             self.db.update_submission_state(self.submission_id, self.start_state, grzctl_versions=self.grzctl_versions)
 
-        except SubmissionNotFoundError:
+        except (SubmissionNotFoundError, DatabaseConfigurationError):
             raise
         except Exception as e:
             raise RuntimeError("Failed to connect to DB") from e
