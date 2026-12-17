@@ -614,6 +614,58 @@ def test_quarterly_qc_includes_passing_submission_with_deviation(migrated_databa
     assert overview_rows[0][10] == "0"  # number_of_failed_qcs
 
 
+@pytest.mark.parametrize(
+    ("submission_type", "basic_qc_passed", "state", "cases"),
+    [
+        # archived or reported, either is enough; ``grzctl process`` records Processed instead of Archived
+        ("initial", "yes", "Archived", 1),
+        ("initial", "yes", "Processed", 1),
+        ("initial", "yes", "Reported", 1),
+        ("initial", "yes", "Validated", 0),
+        # an unset QC flag counts only once archived
+        ("initial", None, "Archived", 1),
+        ("initial", None, "Reported", 0),
+        # neither state makes up for a failed basic QC or another submission type
+        ("initial", "no", "Archived", 0),
+        ("initial", "no", "Reported", 0),
+        ("followup", "yes", "Archived", 0),
+        ("test", "yes", "Archived", 0),
+    ],
+)
+def test_monitoring_case_criteria(
+    migrated_database_config_path: Path,
+    tmp_path: Path,
+    submission_type: str,
+    basic_qc_passed: str | None,
+    state: str,
+    cases: int,
+):
+    """A case is a real initial submission that passed basic QC and was archived or reported."""
+    runner = CliRunner()
+    cli = grzctl.cli.build_cli()
+    common = ["--config", str(migrated_database_config_path)]
+
+    metadata_raw = json.loads(TEST_METADATA_PATH.read_text())
+    metadata_raw["submission"]["submissionType"] = submission_type
+    submission_id = GrzSubmissionMetadata.model_validate(metadata_raw).submission_id
+    metadata_path = tmp_path / "metadata.json"
+    metadata_path.write_text(json.dumps(metadata_raw))
+    submission = ["db", "submission"]
+    today = datetime.now(UTC).date().isoformat()
+    for args in (
+        ["add", submission_id],
+        ["populate", "--no-confirm", "--submission-date", today, submission_id, str(metadata_path)],
+        *([["modify", submission_id, "basic_qc_passed", basic_qc_passed]] if basic_qc_passed else []),
+        ["update", submission_id, state],
+    ):
+        result = runner.invoke(cli, [*common, *submission, *args])
+        assert result.exit_code == 0, result.output
+
+    result = runner.invoke(cli, [*common, "report", "monitoring"], catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    assert sum(row["cases"] for row in json.loads(result.stdout)[1]["rows"]) == cases
+
+
 def test_monitoring(migrated_database_config_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """The monitoring report counts cases per LE and sends them to the intake."""
     runner = CliRunner()
