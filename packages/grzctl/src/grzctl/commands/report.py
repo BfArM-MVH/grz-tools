@@ -693,13 +693,14 @@ def _monitoring_payload(
     in a later increment instead of getting lost:
 
     - ``submissions``: non-test submissions uploaded by then. An LE was active in a month if this grew.
-    - ``cases``: initial submissions that passed basic QC and had their Prüfbericht submitted (state
-      Reported) by then. An unset QC flag counts if the submission was archived, since ``grzctl validate``
-      has only set it from 2026-07 on and a failed submission is not archived. Follow-up, addition and
-      correction submissions belong to a case already counted, and a rejected initial submission is no
-      case. The database allows a case only one initial submission with the flag set, so this counts
-      cases, not submissions; for an unset flag, which that index does not cover, it assumes that a case
-      has no second archived initial submission.
+    - ``cases``: initial submissions that passed basic QC and were archived (state Archived, or Processed
+      from ``grzctl process``) or had their Prüfbericht submitted (state Reported) by then. An unset QC
+      flag counts only if the submission was archived, since ``grzctl validate`` has only set it from
+      2026-07 on and a failed submission is not archived. Follow-up, addition and correction submissions
+      belong to a case already counted, and a rejected initial submission is no case. The
+      database allows a case only one initial submission with the flag set, so this counts cases, not
+      submissions; for an unset flag, which that index does not cover, it assumes that a case has no
+      second archived initial submission.
     - ``cases_with_size`` and ``case_bytes``: how many of those initial submissions have a known size,
       and their total size. The sheet divides the one by the other.
     - ``archived`` and ``archived_with_size``: the LE's archived submissions (state Archived, or
@@ -766,7 +767,7 @@ def _monitoring_payload(
                 # an unset flag (set by ``grzctl validate`` only from 2026-07 on) counts once archived:
                 # a submission that failed QC is not archived
                 sa.or_(Submission.basic_qc_passed.is_(True), sa.and_(Submission.basic_qc_passed.is_(None), archived)),  # type: ignore[union-attr]
-                reported,
+                sa.or_(archived, reported),
             )
             .group_by(Submission.submitter_id)
         ).all()
