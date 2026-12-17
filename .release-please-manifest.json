@@ -4,6 +4,6 @@
   "packages/grz-pydantic-models-testing": "1.1.1",
   "packages/grz-db": "5.0.0",
   "packages/grz-common": "4.2.0",
-  "packages/grzctl": "6.0.1",
+  "packages/grzctl": "6.0.2",
   "packages/grz-check": "0.5.0"
 }
