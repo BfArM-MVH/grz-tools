@@ -9,7 +9,12 @@ from grz_common.interrupt import TerminateInterrupt
 from grz_common.pipeline.components import DataValidationError, UploadIntegrityError
 from grz_common.pipeline.context import FileError
 from grz_common.workers.submission import SubmissionMetadata
-from grz_db.errors import DuplicateInitialSubmissionError, DuplicateTanGError, SubmissionNotFoundError
+from grz_db.errors import (
+    AmbiguousCaseError,
+    DuplicateInitialSubmissionError,
+    DuplicateTanGError,
+    SubmissionNotFoundError,
+)
 from grz_db.models.submission import RETIRED_FAILURE_REASONS, FailureReasonEnum, SubmissionStateEnum
 from grzctl.dbcontext import PROCESS_TRANSITIONS, STEP_TRANSITIONS, DbContext, FilesFailedError, Transitions
 from pydantic import ValidationError
@@ -64,6 +69,7 @@ class TestMapExceptionToFailureReason:
             (TerminateInterrupt(), FailureReasonEnum.INTERRUPTED),
             (DataValidationError("failed"), FailureReasonEnum.VALIDATION_ERROR),
             (DuplicateTanGError(), FailureReasonEnum.DUPLICATE_TANG),
+            (AmbiguousCaseError("260914050", "case", [1, 2]), FailureReasonEnum.AMBIGUOUS_CASE),
             (grzexc.IncompleteSubmissionError("failed"), FailureReasonEnum.INCOMPLETE_SUBMISSION),
             (grzexc.SubmissionCleanedError("failed"), FailureReasonEnum.SUBMISSION_CLEANED),
             (grzexc.DetailedQCError("failed"), FailureReasonEnum.DETAILED_QC_ERROR),
@@ -118,6 +124,7 @@ class TestMapExceptionToFailureReason:
                 KeyboardInterrupt(),
                 DuplicateTanGError(),
                 DuplicateInitialSubmissionError(1),
+                AmbiguousCaseError("260914050", "case", [1, 2]),
                 grzexc.IncompleteSubmissionError(),
                 grzexc.SubmissionCleanedError(),
                 grzexc.DetailedQCError(),
