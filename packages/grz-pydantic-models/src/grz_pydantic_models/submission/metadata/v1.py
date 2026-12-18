@@ -608,7 +608,7 @@ class ResearchConsent(StrictBaseModel):
         return code2consent
 
     @staticmethod
-    def consents_to_research(consents: list[ResearchConsent], usage_date: date, data_date: date) -> bool:
+    def consents_to_research(consents: list[ResearchConsent], usage_date: date, data_date: date) -> tuple[bool, str | None]:
         """
         Whether ``consents`` grant consent to research at ``usage_date`` for data collected at ``data_date``.
 
@@ -621,7 +621,8 @@ class ResearchConsent(StrictBaseModel):
         :param consents: research consents to evaluate together.
         :param usage_date: date the consent state is evaluated at for research use.
         :param data_date: date the data collection to be used in research.
-        :returns: True if research consent is granted at ``date``.
+        :returns: True if research consent is granted at ``usage_date`` for data collected at ``data_date``.
+                  False otherwise with an explanation.
         """
 
         # TODO: Maybe also consider minor BC
@@ -662,6 +663,9 @@ class ResearchConsent(StrictBaseModel):
                 sorted_versions.append(version_is_1_7_2)
 
         # If data could be covered prospectively:
+        expl = ""
+        if idx_before_data == -1:
+            expl += f"No consent before data was collected.\n"
         if idx_before_data > -1 and (
             sorted_codes_for_data_collection[idx_before_data].get(DataCollectionConsentCodes.MDAT_ERHEBEN, False)
             or (
@@ -673,74 +677,53 @@ class ResearchConsent(StrictBaseModel):
         ):
             # check usage is fine for that and following consents
             prosp_use = True
-            for code2consent, version_is_1_7_2 in zip(
-                sorted_codes_for_use[idx_before_data:], sorted_versions[idx_before_data:]
+            for idx, (code2consent, version_is_1_7_2) in enumerate(zip(
+                sorted_codes_for_use[idx_before_data:], sorted_versions[idx_before_data:])
             ):
                 if ResearchConsentCodes.MDAT_WISSENSCHAFTLICH_NUTZEN_EU_DSGVO_NIVEAU in code2consent:
                     if not code2consent[ResearchConsentCodes.MDAT_WISSENSCHAFTLICH_NUTZEN_EU_DSGVO_NIVEAU]:
                         prosp_use = False
+                        expl += f"Consent was followed by a deny."
                         # subsequent explicit deny overwrites previous permits
                         break
                 elif not code2consent.get(ResearchConsentCodes.PATDAT_ERHEBEN_SPEICHERN_NUTZEN, False):
                     # (potentially implicit) deny overwrites previous permits
                     prosp_use = False
+                    expl += f"Consent was followed by one without a permit."
                     break
 
-                if version_is_1_7_2:
+                if version_is_1_7_2 and idx > 0:
                     if code2consent.get(DataCollectionConsentCodes.MDAT_RETROSPEKTIV_SPEICHERN_VERARBEITEN, False):
                         # (potentially implicit) retrospective deny overwrites previous prospective permits
                         # retro module not in 1.6.d and 1.6.f
                         # in 1.7.2 we cannot distinguish someone not being asked from someone saying no
                         # but their deny being left out - hence we assume if it is not there it's a deny.
                         prosp_use = False
+                        expl += "Consent was followed another consent version 1.7.2 without permit of retrospective use."
                         break
 
             if prosp_use:
                 # Note that we assume that even in the case of a partial withdrawal, a withdrawal of MDAT_ERHEBEN
                 # would always go with one for MDAT_WISSENSCHAFTLICH_NUTZEN_EU_DSGVO_NIVEAU.
                 # TODO: Confirm this assumption with the task force.
-                return True
-
+                return True, ""
+        expl += "Prospective collection and use not permitted of data. Therefore checking retrospective use."
         # If data could be covered retrospectively:
         for code2consent, version_is_1_7_2 in reversed(
             list(zip(sorted_codes_for_use[idx_before_data + 1 :], sorted_versions[idx_before_data + 1 :]))
         ):
             if ResearchConsentCodes.MDAT_WISSENSCHAFTLICH_NUTZEN_EU_DSGVO_NIVEAU in code2consent:
                 if not code2consent[ResearchConsentCodes.MDAT_WISSENSCHAFTLICH_NUTZEN_EU_DSGVO_NIVEAU]:
-                    return False
+                    expl += "Recent consent with deny."
+                    return False, expl
             elif not code2consent.get(ResearchConsentCodes.PATDAT_ERHEBEN_SPEICHERN_NUTZEN, False):
-                return False
+                expl += "Recent consent without permit."
+                return False, expl
 
             if code2consent.get(DataCollectionConsentCodes.MDAT_RETROSPEKTIV_SPEICHERN_VERARBEITEN, False):
-                return True
-
-        return False
-
-    def explain_no_research_consent(self, dt: date | datetime) -> str | None:
-        """
-        Why this consent permits no research at ``dt``.
-
-        The checks follow the order in which ``consent_by_code`` reads the scope.
-        The reason is phrased to follow the name of the consent, such as ``researchConsents[0]``.
-        It leaves out ``dt``, so that a caller can state it once for several consents.
-
-        :param dt: date or datetime the consent state is evaluated at.
-        :returns: the reason, or ``None`` if this consent permits research at ``dt``.
-        """
-        if self.scope is None:
-            # ensure_scope_xor_justification guarantees a noScopeJustification here
-            return f"has no scope, noScopeJustification '{self.no_scope_justification}'"
-        if not isinstance(self.scope, Consent):
-            return f"has a scope that is not a valid FHIR Consent: {_why_not_a_consent(self.scope)}"
-
-        research = {
-            code: permitted for code, permitted in self.consent_by_code(dt).items() if code in ResearchConsentCodes
-        }
-        if denied := [ResearchConsentCodes(code).name for code, permitted in research.items() if not permitted]:
-            return f"denies {', '.join(denied)}"
-        if research:
-            return None
-        return _why_no_research_code(self.scope, self._as_utc_datetime(dt))
+                return True, None
+        expl += "No retrospective use permitted."
+        return False, expl
 
 
 def _why_not_a_consent(scope: dict) -> str:
@@ -758,35 +741,6 @@ def _why_not_a_consent(scope: dict) -> str:
             for error in e.errors()
         )
     raise RuntimeError("The scope parses as a Consent, but the model kept it as a dict.")
-
-
-def _why_no_research_code(scope: Consent, moment: datetime) -> str:
-    """
-    Why ``ResearchConsent.consent_by_code`` states no research code for *scope* at *moment*.
-
-    The checks follow the order in which ``consent_by_code`` skips the scope or a provision.
-
-    :param scope: the consent that states no research code at *moment*.
-    :param moment: the moment the consent state is evaluated at.
-    :returns: the reason, phrased to follow the name of the consent.
-    """
-    if not scope.is_in_force:
-        return f"is not in force, status '{scope.status}'"
-    if scope.provision is None:
-        return "has no provision"
-    root_period = scope.provision.period
-    if root_period is not None and not root_period.contains(moment):
-        return f"is outside the root provision period {_period_text(root_period)}"
-    research_periods = [
-        provision.period
-        for provision in scope.provision.provision
-        if any(coding.code in ResearchConsentCodes for concept in provision.code for coding in concept.coding)
-    ]
-    if not research_periods:
-        return "has no provision for a research code"
-    return "is outside every research provision period: " + ", ".join(
-        _period_text(period) for period in research_periods
-    )
 
 
 def _period_text(period: Period) -> str:
@@ -1425,29 +1379,21 @@ class Donor(StrictBaseModel):
 
         return self
 
-    def consents_to_research(self, date: date) -> bool:
-        return ResearchConsent.consents_to_research(self.research_consents, date)
+    def consents_to_research(self, usage_date: date, data_date: date) -> tuple[bool, str | None]:
+        return ResearchConsent.consents_to_research(self.research_consents, usage_date, data_date)
 
-    def explain_no_research_consent(self, date: date) -> str | None:
+    def explain_no_research_consent(self, usage_date: date, data_date: date) -> str | None:
         """
-        Why this donor gives no research consent at ``date``.
+        Why this donor gives no research consent at ``usage_date``.
 
-        Names every research consent that permits no research, each with its own reason.
-        A consent that permits research is never named: it cannot be the cause,
-        because a single deny in another consent refuses for the donor.
-
-        :param date: date the consent state is evaluated at.
-        :returns: the reasons as one line, or ``None`` if the donor consents to research at ``date``.
+        :param usage_date: date the consent state is evaluated at for research use.
+        :param data_date: date the data collection to be used in research.
+        :returns: the reasons as one line, or ``None`` if the donor consents to research at ``usage_date``.
         """
-        if self.consents_to_research(date):
+        permits, expl = ResearchConsent.consents_to_research(self.research_consents, usage_date, data_date)
+        if permits:
             return None
-        if not self.research_consents:
-            return "no researchConsents"
-        return ", ".join(
-            f"researchConsents[{index}] {reason}"
-            for index, consent in enumerate(self.research_consents)
-            if (reason := consent.explain_no_research_consent(date)) is not None
-        )
+        return expl
 
     def consents_to_mv(self) -> bool:
         if self.mv_consent.scope:
@@ -1563,8 +1509,15 @@ class GrzSubmissionMetadata(StrictBaseModel):
             )
         )
 
-    def consents_to_research(self, date: date) -> bool:
-        return all(donor.consents_to_research(date) for donor in self.donors)
+    def consents_to_research(self, usage_date: date, data_date: date) -> tuple[bool, str|None]:
+        list_permissions = [donor.consents_to_research(usage_date, data_date) for donor in self.donors]
+        reasons = [
+            f"donors[{index}] ({donor.relation}): {reason}"
+            for index, (donor, (permits, reason)) in enumerate(zip(self.donors, list_permissions))
+            if permits
+        ]
+        all_permit = all([permission[0] for permission in list_permissions])
+        return all_permit, "; ".join(reasons) or None
 
     def explain_no_research_consent(self, date: date) -> str | None:
         """
