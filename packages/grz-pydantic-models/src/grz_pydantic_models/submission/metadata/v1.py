@@ -660,6 +660,7 @@ class ResearchConsent(StrictBaseModel):
             version_is_1_7_2 = False
             for consent in resources:
                 version_is_1_7_2 |= BroadConsentVersion.V1_7_2 in consent.broad_consent_versions
+                # TODO: We may need to make sure that denies remain valid even after end date.
                 sorted_codes_for_use.append(consent.consent_by_code(usage_date))
                 sorted_codes_for_data_collection.append(consent.consent_by_code(data_date))
                 sorted_versions.append(version_is_1_7_2)
