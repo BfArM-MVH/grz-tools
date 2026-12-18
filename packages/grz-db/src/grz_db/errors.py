@@ -128,6 +128,24 @@ class DuplicateInitialSubmissionError(SubmissionTypeInvalidForCaseError):
         )
 
 
+class DuplicateInitialFilesError(DuplicateInitialSubmissionError):
+    """Exception for when an initial submission shares index donor files with another QC-passed initial submission.
+
+    Identical files mean the same index patient, whatever case key each submission carries, so this
+    counts as a duplicate initial submission.
+    """
+
+    def __init__(self, submission_id: str, other_submission_ids: Sequence[str], checksums: Sequence[str]):
+        others = ", ".join(sorted(set(other_submission_ids)))
+        shared = ", ".join(sorted(set(checksums)))
+        SubmissionTypeInvalidForCaseError.__init__(
+            self,
+            f"Submission '{submission_id}' shares index donor files with the initial submission(s) {others}, "
+            f"which already passed basic QC (sha256: {shared}); the same index patient may not have "
+            "two initial submissions.",
+        )
+
+
 class AmbiguousCaseError(SubmissionError):
     """Exception for when a case resolution key matches more than one case."""
 
