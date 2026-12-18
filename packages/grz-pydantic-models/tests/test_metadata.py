@@ -490,12 +490,12 @@ def test_research_consent_still_rejects_unknown_fields():
         (["mii_ig_consent_v2026_example1"], date(year=2030, month=6, day=26), date(year=2026, month=6, day=25), False), # data too fresh
         (["mii_ig_consent_v2026_example1"], date(year=2030, month=6, day=26), date(year=2020, month=6, day=25), False), # data before consent
         (["mii_ig_consent_v2026_example1"], date(year=2030, month=6, day=26), date(year=2024, month=6, day=25), True), # data ok
-        (["minimal_consented", "no_consent_given.json"], date(year=2025, month=6, day=26), date(year=2025, month=6, day=25), False),
-        (["minimal_consented", "mii_consent_172.json"], date(year=2025, month=6, day=26), date(year=2025, month=6, day=25), False),
-        (["minimal_consented", "mii_consent_172_retro_missing.json"], date(year=2025, month=6, day=26), date(year=2025, month=6, day=25), False),
-        (["no_consent_given", "mii_consent_172_retro_permit.json"], date(year=2023, month=6, day=26), date(year=2020, month=9, day=25), True),
-        (["mii_consent_172_retro_permit.json"], date(year=2023, month=6, day=26), date(year=2020, month=9, day=25), True),
-        (["no_consent_given", "mii_consent_172_retro_permit.json"], date(year=2023, month=6, day=26), date(year=2020, month=9, day=25), True),
+        (["minimal_consented", "no_consent_given"], date(year=2025, month=6, day=26), date(year=2025, month=6, day=25), False),
+        (["minimal_consented", "mii_consent_172_retro"], date(year=2025, month=6, day=26), date(year=2025, month=6, day=25), False),
+        (["minimal_consented", "mii_consent_172_retro_missing"], date(year=2025, month=6, day=26), date(year=2025, month=6, day=25), False),
+        (["no_consent_given", "mii_consent_172_retro_permit"], date(year=2023, month=6, day=26), date(year=2020, month=9, day=25), True),
+        (["mii_consent_172_retro_permit"], date(year=2023, month=6, day=26), date(year=2020, month=9, day=25), True),
+        (["no_consent_given", "mii_consent_172_retro_permit"], date(year=2023, month=6, day=26), date(year=2020, month=9, day=25), True),
 
         # (["minimal_nonconsented"], False),
         # (["minimal_consented_expired"], False),

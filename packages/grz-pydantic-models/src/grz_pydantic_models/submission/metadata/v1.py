@@ -637,12 +637,15 @@ class ResearchConsent(StrictBaseModel):
                 skipped.append(f"researchConsents[{index}] has a scope that is not a valid FHIR Consent")
             elif not consent.scope.is_in_force:
                 skipped.append(f"researchConsents[{index}] is not in force, status '{consent.scope.status}'")
-            elif not any([oid in RELEVANT_CONSENT_DOCUMENT_OIDS for oid in consent.document_oids]):
+            elif not any([oid in RELEVANT_CONSENT_DOCUMENT_OIDS for oid in consent.scope.document_oids]):
                 skipped.append(f"researchConsents[{index}] OID is not relevant  '{consent.document_oids}'")
                 # consider throwing an error (not for the minor versions / addl moduls but everything else)
             else:
+                consent_date = datetime.fromisoformat(consent.scope.date_time.raw)  # FIXME this needs to be a proper datetime
+                if consent_date.tzinfo is None:
+                    consent_date = consent_date.replace(tzinfo=UTC)
                 by_day.setdefault(
-                    consent.date_time.raw,  # FIXME this needs to be a proper datetime
+                    consent_date,
                     [],
                 ).append(consent)
 
@@ -651,10 +654,10 @@ class ResearchConsent(StrictBaseModel):
         sorted_codes_for_data_collection = []
         sorted_versions = []
         idx_before_data = -1
-        for idx, (date, resources) in enumerate(sorted(by_day.items())):
-            if date < data_date:
+        for idx, (consent_date, resources) in enumerate(sorted(by_day.items())):
+            if consent_date.date() < data_date:
                 idx_before_data = idx
-            version_is_1_7_2 = None
+            version_is_1_7_2 = False
             for consent in resources:
                 version_is_1_7_2 |= BroadConsentVersion.V1_7_2 in consent.broad_consent_versions
                 sorted_codes_for_use.append(consent.consent_by_code(usage_date))
@@ -713,7 +716,7 @@ class ResearchConsent(StrictBaseModel):
                     break
 
                 if version_is_1_7_2:
-                    if code2consent.get(DataCollectionConsentCodes.MDAT_RETROSPEKTIV_SPEICHERN_VERARBEITEN, False):
+                    if not code2consent.get(DataCollectionConsentCodes.MDAT_RETROSPEKTIV_SPEICHERN_VERARBEITEN, False):
                         # (potentially implicit) retrospective deny overwrites previous prospective permits
                         # retro module not in 1.6.d and 1.6.f
                         # in 1.7.2 we cannot distinguish someone not being asked from someone saying no
@@ -741,9 +744,11 @@ class ResearchConsent(StrictBaseModel):
                 return True
 
         # If data could be covered retrospectively in last consent:
-        code2consent, version_is_1_7_2 = reversed(
+        if idx_before_data >= len(sorted_codes_for_use) - 1:
+            return False
+        code2consent, version_is_1_7_2 = list(reversed(
             list(zip(sorted_codes_for_use[idx_before_data + 1 :], sorted_versions[idx_before_data + 1 :]))
-        )[-1]
+        ))[-1]
         if not version_is_1_7_2:
             return False
         if ResearchConsentCodes.MDAT_WISSENSCHAFTLICH_NUTZEN_EU_DSGVO_NIVEAU in code2consent:
