@@ -483,22 +483,33 @@ def test_research_consent_still_rejects_unknown_fields():
 
 
 @pytest.mark.parametrize(
-    "cases,consenting",
+    "cases,usage_date,data_date,consenting",
     (
-        (["minimal_consented"], True),
-        (["minimal_nonconsented"], False),
-        (["minimal_consented_expired"], False),
-        (["mii_ig_consent_v2025_example1"], False),
-        (["minimal_consented", "minimal_nonconsented"], False),
-        (["minimal_consented", "minimal_consented_expired"], True),
-        (["minimal_consented", "mii_ig_consent_v2025_example1"], True),
-        (["minimal_consented_expired", "mii_ig_consent_v2025_example1"], False),
+        (["minimal_consented"], date(year=2025, month=6, day=26), date(year=2025, month=6, day=25), True),
+        (["minimal_consented"], date(year=2055, month=6, day=26), date(year=2025, month=6, day=25), False), # too long ago
+        (["mii_ig_consent_v2026_example1"], date(year=2030, month=6, day=26), date(year=2026, month=6, day=25), False), # data too fresh
+        (["mii_ig_consent_v2026_example1"], date(year=2030, month=6, day=26), date(year=2020, month=6, day=25), False), # data before consent
+        (["mii_ig_consent_v2026_example1"], date(year=2030, month=6, day=26), date(year=2024, month=6, day=25), True), # data ok
+        (["minimal_consented", "no_consent_given.json"], date(year=2025, month=6, day=26), date(year=2025, month=6, day=25), False),
+        (["minimal_consented", "mii_consent_172.json"], date(year=2025, month=6, day=26), date(year=2025, month=6, day=25), False),
+        (["minimal_consented", "mii_consent_172_retro_missing.json"], date(year=2025, month=6, day=26), date(year=2025, month=6, day=25), False),
+        (["no_consent_given", "mii_consent_172_retro_permit.json"], date(year=2023, month=6, day=26), date(year=2020, month=9, day=25), True),
+        (["mii_consent_172_retro_permit.json"], date(year=2023, month=6, day=26), date(year=2020, month=9, day=25), True),
+        (["no_consent_given", "mii_consent_172_retro_permit.json"], date(year=2023, month=6, day=26), date(year=2020, month=9, day=25), True),
+
+        # (["minimal_nonconsented"], False),
+        # (["minimal_consented_expired"], False),
+        # (["mii_ig_consent_v2025_example1"], False),
+        # (["minimal_consented", "minimal_nonconsented"], False),
+        # (["minimal_consented", "minimal_consented_expired"], True),
+        # (["minimal_consented", "mii_ig_consent_v2025_example1"], True),
+        # (["minimal_consented_expired", "mii_ig_consent_v2025_example1"], False),
     ),
 )
-def test_multi_research_consent(cases: list[str], consenting: bool):
+def test_multi_research_consent(cases: list[str], usage_date: date, data_date: date, consenting: bool):
     consents = [ResearchConsent(schemaVersion="2025.0.1", scope=_consent(case)) for case in cases]
 
-    assert ResearchConsent.consents_to_research(consents, date=date(year=2025, month=6, day=25)) == consenting
+    assert ResearchConsent.consents_to_research(consents, usage_date=usage_date, data_date=data_date) == consenting
 
 
 @pytest.mark.parametrize("version", RESEARCH_CONSENT_SCHEMA_VERSIONS)
