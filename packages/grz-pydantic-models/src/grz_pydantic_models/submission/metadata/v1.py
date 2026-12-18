@@ -661,9 +661,34 @@ class ResearchConsent(StrictBaseModel):
                 sorted_codes_for_data_collection.append(consent.consent_by_code(data_date))
                 sorted_versions.append(version_is_1_7_2)
 
+        # v1 am 1.1. einwilligung, v2 1.2. keine einwilligung, v3 1.3. umentschieden --> einwilligung prospektiven
+        # Sequenzierung am 15.1.
+        # idx_before_data 0 --> v1
+        # usage_date 17.1. --> true
+        # usage_date 15.2. --> false
+        # usage_date nach 1.3. --> false
+
+        # Sequenzierung am 2.3.
+        #  usage_date nach 1.3. --> True
+
+        # beispiel 1.3. einwilligung, sequenzierung am 15.1. --> False
+
+        # falls PATDAT_ERHEBEN_SPEICHERN_NUTZEN sollten wir data_date check max 5 Jahre einführen.
+
+        # Level 1 und alle Level 2,
+        # nur Level 1
+        # nur Level 2
+        # Level 1 und manchmal Level 2
+        # Plattform sollte nicht interpretieren
+
+
+        # retro - langt der jüngste?
+        # sequenzierung x  danach MDAT_RETROSPEKTIV_SPEICHERN_VERARBEITEN true
+        # alle consents danach nicht MDAT_WISSENSCHAFTLICH_NUTZEN_EU_DSGVO_NIVEAU oder  PATDAT_ERHEBEN_SPEICHERN_NUTZEN deny sagen
+
         # If data could be covered prospectively:
         if idx_before_data > -1 and (
-            sorted_codes_for_data_collection[idx_before_data].get(DataCollectionConsentCodes.MDAT_ERHEBEN, False)
+            sorted_codes_for_data_collection[idx_before_data].get(DataCollectionConsentCodes.MDAT_ERHEBEN, False) # if true MDAT_ERHEBEN
             or (
                 DataCollectionConsentCodes.MDAT_ERHEBEN not in sorted_codes_for_data_collection[idx_before_data]
                 and sorted_codes_for_data_collection[idx_before_data].get(
@@ -671,6 +696,7 @@ class ResearchConsent(StrictBaseModel):
                 )
             )
         ):
+            # before data_date either MDAT_ERHEBEN permit or (PATDAT_ERHEBEN_SPEICHERN_NUTZEN permit and no MDAT_ERHEBEN deny)
             # check usage is fine for that and following consents
             prosp_use = True
             for code2consent, version_is_1_7_2 in zip(
@@ -695,25 +721,38 @@ class ResearchConsent(StrictBaseModel):
                         prosp_use = False
                         break
 
+
+            # Fall 1
+            # v1 1.6.d am 1.1. prosp einwilligung MDAT_ERHEBEN,
+            # v2 1.7.2 am 1.2. prosp einwilligung MDAT_ERHEBEN deny MDAT_RETROSPEKTIV_SPEICHERN_VERARBEITEN
+
+            # sequenzierungsdaten am 15.1. können nach 1.2. nicht genutzt werden
+
+            # Fall 2
+            # v1 1.6.d am 1.1. prosp einwilligung MDAT_ERHEBEN,
+            # v2 1.7.2 am 1.2. prosp einwilligung MDAT_ERHEBEN nicht abgefragt MDAT_RETROSPEKTIV_SPEICHERN_VERARBEITEN
+            #  sequenzierungsdaten am 15.1. können nach 1.2. genutzt werden
+
+
             if prosp_use:
                 # Note that we assume that even in the case of a partial withdrawal, a withdrawal of MDAT_ERHEBEN
                 # would always go with one for MDAT_WISSENSCHAFTLICH_NUTZEN_EU_DSGVO_NIVEAU.
                 # TODO: Confirm this assumption with the task force.
                 return True
 
-        # If data could be covered retrospectively:
-        for code2consent, version_is_1_7_2 in reversed(
+        # If data could be covered retrospectively in last consent:
+        code2consent, version_is_1_7_2 = reversed(
             list(zip(sorted_codes_for_use[idx_before_data + 1 :], sorted_versions[idx_before_data + 1 :]))
-        ):
-            if ResearchConsentCodes.MDAT_WISSENSCHAFTLICH_NUTZEN_EU_DSGVO_NIVEAU in code2consent:
-                if not code2consent[ResearchConsentCodes.MDAT_WISSENSCHAFTLICH_NUTZEN_EU_DSGVO_NIVEAU]:
-                    return False
-            elif not code2consent.get(ResearchConsentCodes.PATDAT_ERHEBEN_SPEICHERN_NUTZEN, False):
+        )[-1]
+        if not version_is_1_7_2:
+            return False
+        if ResearchConsentCodes.MDAT_WISSENSCHAFTLICH_NUTZEN_EU_DSGVO_NIVEAU in code2consent:
+            if not code2consent[ResearchConsentCodes.MDAT_WISSENSCHAFTLICH_NUTZEN_EU_DSGVO_NIVEAU]:
                 return False
-
-            if code2consent.get(DataCollectionConsentCodes.MDAT_RETROSPEKTIV_SPEICHERN_VERARBEITEN, False):
-                return True
-
+        elif not code2consent.get(ResearchConsentCodes.PATDAT_ERHEBEN_SPEICHERN_NUTZEN, False):
+            return False
+        if code2consent.get(DataCollectionConsentCodes.MDAT_RETROSPEKTIV_SPEICHERN_VERARBEITEN, False):
+            return True
         return False
 
     def explain_no_research_consent(self, dt: date | datetime) -> str | None:
