@@ -496,6 +496,13 @@ def test_research_consent_still_rejects_unknown_fields():
         (["no_consent_given", "mii_consent_172_retro_permit"], date(year=2023, month=6, day=26), date(year=2020, month=9, day=25), True),
         (["mii_consent_172_retro_permit"], date(year=2023, month=6, day=26), date(year=2020, month=9, day=25), True),
         (["no_consent_given", "mii_consent_172_retro_permit"], date(year=2023, month=6, day=26), date(year=2020, month=9, day=25), True),
+        (["parents_no", "child_yes"], date(year=2040, month=6, day=26), date(year=2026, month=9, day=25), False),  # child yes does not overwrite parents no
+        (["parents"], date(year=2032, month=6, day=26), date(year=2026, month=9, day=25), True),
+        (["parents"], date(year=2040, month=6, day=26), date(year=2026, month=9, day=25), False), # usage after child turned 18.
+        (["parents", "child_yes"], date(year=2032, month=6, day=26), date(year=2026, month=9, day=25), True),
+        (["parents", "parents_revoked"], date(year=2032, month=6, day=26), date(year=2026, month=9, day=25), False),
+        (["parents", "parents_no", "parents_yes_later"], date(year=2026, month=9, day=26), date(year=2025, month=9, day=25), False),  # no overwrites initial yes and latest yes comes too late
+        (["parents_yes_later"], date(year=2030, month=9, day=26), date(year=2025, month=9, day=25), False),  # BC after data
 
         # (["minimal_nonconsented"], False),
         # (["minimal_consented_expired"], False),
@@ -507,7 +514,7 @@ def test_research_consent_still_rejects_unknown_fields():
     ),
 )
 def test_multi_research_consent(cases: list[str], usage_date: date, data_date: date, consenting: bool):
-    consents = [ResearchConsent(schemaVersion="2025.0.1", scope=_consent(case)) for case in cases]
+    consents = [ResearchConsent(schemaVersion="2026.0.0", scope=_consent(case)) for case in cases]
 
     assert ResearchConsent.consents_to_research(consents, usage_date=usage_date, data_date=data_date) == consenting
 
