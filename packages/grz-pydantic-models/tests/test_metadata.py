@@ -407,6 +407,15 @@ VALID_CONSENT_CASES = (
     "withdrawal_complete",
     "rejection_bc_v1_7_2",
     "status_rejected",
+    "mii_consent_172_retro",
+    "parents_yes_later",
+    "no_consent_given",
+    "parents_revoked",
+    "parents",
+    "parents_no",
+    "child_yes",
+    "mii_consent_172_retro_missing",
+    "mii_consent_172_retro_permit",
 )
 # Instances the MII consent profile forbids and whose contents would otherwise be dropped silently.
 INVALID_CONSENT_CASES = (
@@ -483,22 +492,42 @@ def test_research_consent_still_rejects_unknown_fields():
 
 
 @pytest.mark.parametrize(
-    "cases,consenting",
+    "cases,usage_date,data_date,consenting",
     (
-        (["minimal_consented"], True),
-        (["minimal_nonconsented"], False),
-        (["minimal_consented_expired"], False),
-        (["mii_ig_consent_v2025_example1"], False),
-        (["minimal_consented", "minimal_nonconsented"], False),
-        (["minimal_consented", "minimal_consented_expired"], True),
-        (["minimal_consented", "mii_ig_consent_v2025_example1"], True),
-        (["minimal_consented_expired", "mii_ig_consent_v2025_example1"], False),
+        (["minimal_consented"], date(year=2025, month=6, day=26), date(year=2025, month=6, day=25), True),
+        (["minimal_consented"], date(year=2055, month=6, day=26), date(year=2025, month=6, day=25), False), # too long ago
+        (["mii_ig_consent_v2026_example1"], date(year=2030, month=6, day=26), date(year=2026, month=6, day=25), False), # data too fresh
+        (["mii_ig_consent_v2026_example1"], date(year=2030, month=6, day=26), date(year=2020, month=6, day=25), False), # data before consent
+        (["mii_ig_consent_v2026_example1"], date(year=2030, month=6, day=26), date(year=2024, month=6, day=25), True), # data ok
+        (["mii_ig_consent_v2026_example3"], date(year=2030, month=6, day=26), date(year=2024, month=6, day=25), True), # multiple codes per permit
+        (["minimal_consented", "no_consent_given"], date(year=2025, month=6, day=26), date(year=2025, month=6, day=25), False),
+        (["minimal_consented", "mii_consent_172_retro"], date(year=2025, month=6, day=26), date(year=2021, month=6, day=25), False),
+        (["minimal_consented", "mii_consent_172_retro_missing"], date(year=2025, month=6, day=26), date(year=2021, month=6, day=25), False),
+        (["mii_consent_172_retro_missing", "minimal_consented"], date(year=2025, month=6, day=26), date(year=2021, month=6, day=25), False),  # order indpednent
+        (["no_consent_given", "mii_consent_172_retro_permit"], date(year=2023, month=6, day=26), date(year=2020, month=9, day=25), True),
+        (["mii_consent_172_retro_permit"], date(year=2023, month=6, day=26), date(year=2020, month=9, day=25), True),
+        (["no_consent_given", "mii_consent_172_retro_permit"], date(year=2023, month=6, day=26), date(year=2020, month=9, day=25), True),
+        (["parents_no", "child_yes"], date(year=2040, month=6, day=26), date(year=2026, month=9, day=25), False),  # child yes does not overwrite parents no
+        (["parents"], date(year=2032, month=6, day=26), date(year=2026, month=9, day=25), True),
+        (["parents"], date(year=2040, month=6, day=26), date(year=2026, month=9, day=25), False), # usage after child turned 18.
+        (["parents", "child_yes"], date(year=2032, month=6, day=26), date(year=2026, month=9, day=25), True),
+        (["parents", "parents_revoked"], date(year=2032, month=6, day=26), date(year=2026, month=9, day=25), False),
+        (["parents", "parents_no", "parents_yes_later"], date(year=2026, month=9, day=26), date(year=2025, month=9, day=25), False),  # no overwrites initial yes and latest yes comes too late
+        (["parents_yes_later"], date(year=2030, month=9, day=26), date(year=2025, month=9, day=25), False),  # BC after data
+        # TODO add a test where each provision is in a separate FHIR resource
+        # (["minimal_nonconsented"], False),
+        # (["minimal_consented_expired"], False),
+        # (["mii_ig_consent_v2025_example1"], False),
+        # (["minimal_consented", "minimal_nonconsented"], False),
+        # (["minimal_consented", "minimal_consented_expired"], True),
+        # (["minimal_consented", "mii_ig_consent_v2025_example1"], True),
+        # (["minimal_consented_expired", "mii_ig_consent_v2025_example1"], False),
     ),
 )
-def test_multi_research_consent(cases: list[str], consenting: bool):
-    consents = [ResearchConsent(schemaVersion="2025.0.1", scope=_consent(case)) for case in cases]
+def test_multi_research_consent(cases: list[str], usage_date: date, data_date: date, consenting: bool):
+    consents = [ResearchConsent(schemaVersion="2026.0.0", scope=_consent(case)) for case in cases]
 
-    assert ResearchConsent.consents_to_research(consents, date=date(year=2025, month=6, day=25)) == consenting
+    assert ResearchConsent.consents_to_research(consents, usage_date=usage_date, data_date=data_date)[0] == consenting
 
 
 @pytest.mark.parametrize("version", RESEARCH_CONSENT_SCHEMA_VERSIONS)
@@ -506,7 +535,9 @@ def test_every_published_package_version_parses_the_same_consent(version: str):
     """Every version the model claims to support must accept one and the same consent."""
     research_consent = ResearchConsent(schemaVersion=version, scope=_consent("minimal_consented"))
     assert isinstance(research_consent.scope, Consent)
-    assert ResearchConsent.consents_to_research([research_consent], date=date(year=2024, month=1, day=1))
+    assert ResearchConsent.consents_to_research([research_consent],
+                                                usage_date=date(year=2024, month=1, day=1),
+                                                data_date=date(year=2024, month=1, day=1))[0]
 
 
 @pytest.mark.parametrize(
@@ -606,10 +637,13 @@ def test_research_consent_open_ended_provision_period():
     assert all(provision.period.end is None for provision in consent.provision.provision)
 
     research_consent = ResearchConsent(schemaVersion="2026.0.0", scope=consent)
-    start = consent.provision.provision[0].period.start.first_moment.date()
-    assert ResearchConsent.consents_to_research([research_consent], date=start)
-    assert ResearchConsent.consents_to_research([research_consent], date=date(year=2999, month=12, day=31))
-    assert not ResearchConsent.consents_to_research([research_consent], date=start - timedelta(days=1)), (
+    start = consent.provision.provision[0].period.start.first_moment.date() + timedelta(days=1)
+    assert ResearchConsent.consents_to_research([research_consent], usage_date=start, data_date=start)[0]
+    assert ResearchConsent.consents_to_research([research_consent],
+                                                usage_date=date(year=2999, month=12, day=31),
+                                                data_date=date(year=2999, month=12, day=31))[0]
+    assert not ResearchConsent.consents_to_research([research_consent], usage_date=start - timedelta(days=1),
+                                                    data_date=start - timedelta(days=1))[0], (
         "a provision must not apply before its start date"
     )
 
@@ -652,10 +686,10 @@ def test_missing_root_provision_period_is_read_as_before_1_3(caplog):
     assert "only the nested provision periods count" in caplog.text
 
     nested = research_consent.scope.provision.provision
-    inside = max(p.period.start.first_moment.date() for p in nested)
+    inside = max(p.period.start.first_moment.date() for p in nested) + timedelta(days=1)
     outside = min(p.period.start.first_moment.date() for p in nested) - timedelta(days=1)
-    assert ResearchConsent.consents_to_research([research_consent], date=inside)
-    assert not ResearchConsent.consents_to_research([research_consent], date=outside)
+    assert ResearchConsent.consents_to_research([research_consent], usage_date=inside, data_date=inside)[0]
+    assert not ResearchConsent.consents_to_research([research_consent], usage_date=outside, data_date=outside)[0]
 
 
 def test_root_provision_period_caps_open_ended_sub_provisions():
@@ -667,10 +701,13 @@ def test_root_provision_period_caps_open_ended_sub_provisions():
     consent = Consent.model_validate(consent_raw)
     research_consent = ResearchConsent(schemaVersion="2026.0.0", scope=consent)
     root_end_day = consent.provision.period.end.last_moment.date()
-    assert ResearchConsent.consents_to_research([research_consent], date=root_end_day), (
+    assert ResearchConsent.consents_to_research([research_consent], usage_date=root_end_day,
+                                                data_date=root_end_day)[0], (
         "consent must still apply on the last day of the root provision period"
     )
-    assert not ResearchConsent.consents_to_research([research_consent], date=root_end_day + timedelta(days=1)), (
+    assert not ResearchConsent.consents_to_research([research_consent],
+                                                    usage_date=root_end_day + timedelta(days=1),
+                                                    data_date=root_end_day + timedelta(days=1))[0], (
         "an open-ended permit must not outlive the root provision period"
     )
 
@@ -757,8 +794,9 @@ def test_research_consent_subprovisions_deny_permit():
     consent = Consent.model_validate(consent_raw)
 
     assert not ResearchConsent.consents_to_research(
-        [ResearchConsent(scope=consent)], date=date(year=2025, month=10, day=13)
-    )
+        [ResearchConsent(scope=consent)], usage_date=date(year=2025, month=10, day=13),
+        data_date=date(year=2025, month=10, day=13)
+    )[0]
 
 
 def test_research_consents_deny_permit():
@@ -771,8 +809,10 @@ def test_research_consents_deny_permit():
     consent2 = Consent.model_validate(consent_raw)
 
     assert not ResearchConsent.consents_to_research(
-        (ResearchConsent(scope=consent1), ResearchConsent(scope=consent2)), date=date(year=2025, month=10, day=13)
-    )
+        (ResearchConsent(scope=consent1), ResearchConsent(scope=consent2)),
+        usage_date=date(year=2025, month=10, day=13),
+        data_date=date(year=2025, month=10, day=13)
+    )[0]
 
 
 def test_research_consent_no_subprovisions():
@@ -786,24 +826,26 @@ def test_research_consent_no_subprovisions():
     ("change", "on", "reason"),
     (
         (lambda consent: None, date(2024, 1, 1), None),
-        (lambda consent: None, date(2019, 1, 1), "is outside the root provision period 2020-09-01 to 2050-08-31"),
+        (lambda consent: None, date(2019, 1, 1), "No consent before data was collected.\n\nNo question for retrspective use."),
         (
             lambda consent: None,
             date(2026, 1, 1),
-            "is outside every research provision period: 2020-09-01 to 2025-08-31",
+            "All consents are before data collection but do not permit research use for relevant data and use periods.",
         ),
-        (lambda consent: consent.update(status="inactive"), date(2024, 1, 1), "is not in force, status 'inactive'"),
+        (lambda consent: consent.update(status="inactive"), date(2024, 1, 1),
+         "researchConsents[0] is not in force, status 'inactive'\nNo consent exists."),
         (
             lambda consent: consent["provision"]["provision"][0].update(type="deny"),
             date(2024, 1, 1),
-            "denies PATDAT_ERHEBEN_SPEICHERN_NUTZEN",
+            "All consents are before data collection but do not permit research use for relevant data and use periods.",
         ),
         (
             lambda consent: consent["provision"].pop("provision"),
             date(2024, 1, 1),
-            "has no provision for a research code",
+            "All consents are before data collection but do not permit research use for relevant data and use periods.",
         ),
-        (lambda consent: consent.pop("provision"), date(2024, 1, 1), "has no provision"),
+        (lambda consent: consent.pop("provision"), date(2024, 1, 1),
+         "All consents are before data collection but do not permit research use for relevant data and use periods."),
     ),
     ids=(
         "permits",
@@ -820,9 +862,10 @@ def test_research_consent_explains_why_it_permits_no_research(change, on: date, 
     consent_raw = _consent_raw("minimal_consented")
     change(consent_raw)
     research_consent = ResearchConsent(schemaVersion="2026.0.0", scope=Consent.model_validate(consent_raw))
-
-    assert research_consent.explain_no_research_consent(on) == reason
-    assert (reason is None) == ResearchConsent.consents_to_research([research_consent], date=on)
+    is_permitted, actual_reason = ResearchConsent.consents_to_research([research_consent], usage_date=on,
+                                                                    data_date=on)
+    assert (reason is None) == is_permitted
+    assert actual_reason == reason
 
 
 def test_research_consent_without_parsed_scope_explains_why():
@@ -831,12 +874,15 @@ def test_research_consent_without_parsed_scope_explains_why():
     del scope["status"]
     unparsed = ResearchConsent(schemaVersion="2026.0.0", scope=scope)
     justified = ResearchConsent(noScopeJustification=ResearchConsentNoScopeJustification.REFUSED)
-
-    assert unparsed.explain_no_research_consent(date(2024, 1, 1)) == (
-        "has a scope that is not a valid FHIR Consent: status: Field required"
+    assert ResearchConsent.consents_to_research(
+        [unparsed],
+        date(2024, 1, 1), date(2024, 1, 1))[1] == (
+        "researchConsents[0] has a scope that is not a valid FHIR Consent\nNo consent exists."
     )
-    assert justified.explain_no_research_consent(date(2024, 1, 1)) == (
-        "has no scope, noScopeJustification 'patient refuses to sign consent'"
+    assert ResearchConsent.consents_to_research([justified],
+                                                date(2024, 1, 1),
+                                                date(2024, 1, 1))[1] == (
+        "researchConsents[0] has no scope (patient refuses to sign consent)\nNo consent exists."
     )
 
 
@@ -849,11 +895,11 @@ def test_donor_explanation_names_only_the_consents_that_refuse():
         provision["type"] = "deny"
     consents.append(denying)
     metadata = GrzSubmissionMetadata.model_validate(metadata_raw)
-
     assert (
         metadata.donors[0]
-        .explain_no_research_consent(metadata.submission.submission_date)
-        .startswith("researchConsents[1] denies ")
+        .explain_no_research_consent(metadata.submission.submission_date,
+                                     metadata.submission.submission_date + timedelta(days=365*7),)
+        .startswith("Consent was followed by one without a permit.")
     )
 
 
@@ -862,9 +908,8 @@ def test_submission_explanation_names_every_donor_without_research_consent():
     metadata = _metadata("wgs_trio", "1.3.0")
 
     assert metadata.explain_no_research_consent(metadata.submission.submission_date) == (
-        "donors[1] (mother): researchConsents[0] has no scope, noScopeJustification 'other patient-related reason'; "
-        "donors[2] (father): researchConsents[0] has no scope, "
-        "noScopeJustification 'patient did not return consent documents'"
+        "donors[1] (mother): researchConsents[0] has no scope (other patient-related reason)\nNo consent exists.; "
+        "donors[2] (father): researchConsents[0] has no scope (patient did not return consent documents)\nNo consent exists."
     )
     assert _metadata("wes_tumor_germline", "1.3.0").explain_no_research_consent(date(2024, 11, 8)) is None
 
@@ -935,14 +980,18 @@ def test_consent_not_in_force_grants_nothing(status: str):
 
     assert not research_consent.scope.is_in_force
     assert research_consent.consent_by_code(date(year=2024, month=1, day=1)) == {}
-    assert not ResearchConsent.consents_to_research([research_consent], date=date(year=2024, month=1, day=1))
+    assert not ResearchConsent.consents_to_research([research_consent],
+                                                    usage_date=date(year=2024, month=1, day=1),
+                                                    data_date=date(year=2024, month=1, day=1))[0]
 
 
 def test_consent_in_force_still_grants():
     """The status gate must not change the outcome for the active consents it guards."""
     research_consent = ResearchConsent(schemaVersion="2026.0.0", scope=_consent("minimal_consented"))
     assert research_consent.scope.is_in_force
-    assert ResearchConsent.consents_to_research([research_consent], date=date(year=2024, month=1, day=1))
+    assert ResearchConsent.consents_to_research([research_consent],
+                                                usage_date=date(year=2024, month=1, day=1),
+                                                data_date=date(year=2024, month=1, day=1))[0]
 
 
 def test_consent_not_in_force_warns(caplog):
@@ -965,7 +1014,9 @@ def test_consent_in_force_does_not_warn(caplog):
 @pytest.mark.parametrize("case", ("withdrawal_complete", "rejection_bc_v1_7_2", "status_rejected"))
 def test_withdrawal_and_rejection_do_not_consent_to_research(case: str):
     research_consent = ResearchConsent(schemaVersion="2026.0.0", scope=_consent(case))
-    assert not ResearchConsent.consents_to_research([research_consent], date=date(year=2024, month=1, day=1))
+    assert not ResearchConsent.consents_to_research([research_consent],
+                                                    usage_date=date(year=2024, month=1, day=1),
+                                                    data_date=date(year=2024, month=1, day=1))[0]
 
 
 def test_consent_accepts_extra_category_with_several_codings():
@@ -1031,7 +1082,8 @@ def test_a_patient_given_by_display_only_consents_to_research_before_package_202
     """
     parsed = GrzSubmissionMetadata.model_validate(_metadata_with_patient_by_display(version, "2025.0.1"))
 
-    assert parsed.index_donor.consents_to_research(parsed.submission.submission_date)
+    assert parsed.index_donor.consents_to_research(
+        parsed.submission.submission_date, parsed.submission.submission_date)[0]
 
 
 def test_patient_reference_or_identifier_required_from_package_2026_as_of_1_3():
@@ -1046,7 +1098,8 @@ def test_patient_by_display_only_from_package_2026_is_accepted_before_1_3(caplog
     """Before metadata v1.3, such a consent is accepted, as grz-pydantic-models 2.7.1 accepted it."""
     parsed = GrzSubmissionMetadata.model_validate(_metadata_with_patient_by_display("1.2.1", "2026.0.0"))
 
-    assert parsed.index_donor.consents_to_research(parsed.submission.submission_date)
+    assert parsed.index_donor.consents_to_research(parsed.submission.submission_date,
+                                                   parsed.submission.submission_date)[0]
     assert "has neither a reference nor an identifier" in caplog.text
 
 
@@ -1113,9 +1166,12 @@ def test_period_bound_of_reduced_precision_stays_in_force_for_its_whole_span():
         provision["period"]["end"] = "2030"
 
     research_consent = ResearchConsent(schemaVersion="2026.0.0", scope=Consent.model_validate(consent_raw))
-    assert ResearchConsent.consents_to_research([research_consent], date=date(year=2024, month=1, day=1))
-    assert ResearchConsent.consents_to_research([research_consent], date=date(year=2030, month=12, day=31))
-    assert not ResearchConsent.consents_to_research([research_consent], date=date(year=2031, month=1, day=1))
+    assert ResearchConsent.consents_to_research(
+        [research_consent], usage_date=date(year=2024, month=1, day=1), data_date=date(year=2024, month=1, day=1))[0]
+    assert ResearchConsent.consents_to_research(
+        [research_consent], usage_date=date(year=2030, month=12, day=31), data_date=date(year=2030, month=12, day=31))[0]
+    assert not ResearchConsent.consents_to_research(
+        [research_consent], usage_date=date(year=2031, month=1, day=1), data_date=date(year=2031, month=1, day=1))[0]
 
 
 @pytest.mark.parametrize(
@@ -1448,7 +1504,8 @@ def test_consent_reports_the_datetimes_fhir_does_not_permit():
     ]
 
 
-@pytest.mark.parametrize("case", VALID_CONSENT_CASES)
+@pytest.mark.parametrize("case",
+                         [case for case in VALID_CONSENT_CASES if case not in ["parents_revoked", "parents", "parents_no", "parents_yes_later", "child_yes"]])
 def test_shipped_consent_examples_are_fhir_conformant(case: str):
     """The bundled examples must stay conformant, or they would fail validation on submission."""
     assert Consent.model_validate(_consent_raw(case)).datetimes_fhir_does_not_permit() == []

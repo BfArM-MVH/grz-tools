@@ -631,6 +631,7 @@ class ResearchConsent(StrictBaseModel):
         #       on the same day (e.g. a consent followed by a withdrawal).
         by_day: dict[datetime, list[ResearchConsent]] = {}
         skipped: list[str] = []
+
         for index, consent in enumerate(consents):
             if consent.scope is None:
                 skipped.append(f"researchConsents[{index}] has no scope ({consent.no_scope_justification})")
@@ -638,36 +639,66 @@ class ResearchConsent(StrictBaseModel):
                 skipped.append(f"researchConsents[{index}] has a scope that is not a valid FHIR Consent")
             elif not consent.scope.is_in_force:
                 skipped.append(f"researchConsents[{index}] is not in force, status '{consent.scope.status}'")
-            elif not any([oid in RELEVANT_CONSENT_DOCUMENT_OIDS for oid in consent.document_oids]):
-                skipped.append(f"researchConsents[{index}] OID is not relevant  '{consent.document_oids}'")
+            elif not any([oid in RELEVANT_CONSENT_DOCUMENT_OIDS for oid in consent.scope.document_oids]):
+                skipped.append(f"researchConsents[{index}] OID is not relevant  '{consent.scope.document_oids}'")
                 # consider throwing an error (not for the minor versions / addl moduls but everything else)
             else:
+                consent_date = datetime.fromisoformat(consent.scope.date_time.raw)  # FIXME this needs to be a proper datetime
+                if consent_date.tzinfo is None:
+                    consent_date = consent_date.replace(tzinfo=UTC)
                 by_day.setdefault(
-                    consent.date_time.raw,  # FIXME this needs to be a proper datetime
+                    consent_date,
                     [],
                 ).append(consent)
-
+        expl = (",\n").join(skipped)
+        if len(by_day) == 0:
+            return False, expl + "\nNo consent exists."
         # Sort by time
         sorted_codes_for_use = []
         sorted_codes_for_data_collection = []
         sorted_versions = []
         idx_before_data = -1
-        for idx, (date, resources) in enumerate(sorted(by_day.items())):
-            if date < data_date:
+        for idx, (consent_date, resources) in enumerate(sorted(by_day.items())):
+            if consent_date.date() < data_date:
                 idx_before_data = idx
-            version_is_1_7_2 = None
+            version_is_1_7_2 = False
             for consent in resources:
                 version_is_1_7_2 |= BroadConsentVersion.V1_7_2 in consent.broad_consent_versions
+                # TODO: We may need to make sure that denies remain valid even after end date.
                 sorted_codes_for_use.append(consent.consent_by_code(usage_date))
                 sorted_codes_for_data_collection.append(consent.consent_by_code(data_date))
                 sorted_versions.append(version_is_1_7_2)
 
+        # v1 am 1.1. einwilligung, v2 1.2. keine einwilligung, v3 1.3. umentschieden --> einwilligung prospektiven
+        # Sequenzierung am 15.1.
+        # idx_before_data 0 --> v1
+        # usage_date 17.1. --> true
+        # usage_date 15.2. --> false
+        # usage_date nach 1.3. --> false
+
+        # Sequenzierung am 2.3.
+        #  usage_date nach 1.3. --> True
+
+        # beispiel 1.3. einwilligung, sequenzierung am 15.1. --> False
+
+        # falls PATDAT_ERHEBEN_SPEICHERN_NUTZEN sollten wir data_date check max 5 Jahre einführen.
+
+        # Level 1 und alle Level 2,
+        # nur Level 1
+        # nur Level 2
+        # Level 1 und manchmal Level 2
+        # Plattform sollte nicht interpretieren
+
+
+        # retro - langt der jüngste?
+        # sequenzierung x  danach MDAT_RETROSPEKTIV_SPEICHERN_VERARBEITEN true
+        # alle consents danach nicht MDAT_WISSENSCHAFTLICH_NUTZEN_EU_DSGVO_NIVEAU oder  PATDAT_ERHEBEN_SPEICHERN_NUTZEN deny sagen
+
         # If data could be covered prospectively:
-        expl = ""
         if idx_before_data == -1:
             expl += f"No consent before data was collected.\n"
         if idx_before_data > -1 and (
-            sorted_codes_for_data_collection[idx_before_data].get(DataCollectionConsentCodes.MDAT_ERHEBEN, False)
+            sorted_codes_for_data_collection[idx_before_data].get(DataCollectionConsentCodes.MDAT_ERHEBEN, False) # if true MDAT_ERHEBEN
             or (
                 DataCollectionConsentCodes.MDAT_ERHEBEN not in sorted_codes_for_data_collection[idx_before_data]
                 and sorted_codes_for_data_collection[idx_before_data].get(
@@ -675,6 +706,7 @@ class ResearchConsent(StrictBaseModel):
                 )
             )
         ):
+            # before data_date either MDAT_ERHEBEN permit or (PATDAT_ERHEBEN_SPEICHERN_NUTZEN permit and no MDAT_ERHEBEN deny)
             # check usage is fine for that and following consents
             prosp_use = True
             for idx, (code2consent, version_is_1_7_2) in enumerate(zip(
@@ -683,17 +715,17 @@ class ResearchConsent(StrictBaseModel):
                 if ResearchConsentCodes.MDAT_WISSENSCHAFTLICH_NUTZEN_EU_DSGVO_NIVEAU in code2consent:
                     if not code2consent[ResearchConsentCodes.MDAT_WISSENSCHAFTLICH_NUTZEN_EU_DSGVO_NIVEAU]:
                         prosp_use = False
-                        expl += f"Consent was followed by a deny."
+                        expl += "Consent has a deny." if idx == 0 else "Consent was followed by a deny."
                         # subsequent explicit deny overwrites previous permits
                         break
                 elif not code2consent.get(ResearchConsentCodes.PATDAT_ERHEBEN_SPEICHERN_NUTZEN, False):
                     # (potentially implicit) deny overwrites previous permits
                     prosp_use = False
-                    expl += f"Consent was followed by one without a permit."
+                    expl += "Consent does not have a permit." if idx == 0 else "Consent was followed by one without a permit."
                     break
 
-                if version_is_1_7_2 and idx > 0:
-                    if code2consent.get(DataCollectionConsentCodes.MDAT_RETROSPEKTIV_SPEICHERN_VERARBEITEN, False):
+                if version_is_1_7_2:
+                    if idx > 0 and not code2consent.get(DataCollectionConsentCodes.MDAT_RETROSPEKTIV_SPEICHERN_VERARBEITEN, False):
                         # (potentially implicit) retrospective deny overwrites previous prospective permits
                         # retro module not in 1.6.d and 1.6.f
                         # in 1.7.2 we cannot distinguish someone not being asked from someone saying no
@@ -702,28 +734,42 @@ class ResearchConsent(StrictBaseModel):
                         expl += "Consent was followed another consent version 1.7.2 without permit of retrospective use."
                         break
 
+
+            # Fall 1
+            # v1 1.6.d am 1.1. prosp einwilligung MDAT_ERHEBEN,
+            # v2 1.7.2 am 1.2. prosp einwilligung MDAT_ERHEBEN deny MDAT_RETROSPEKTIV_SPEICHERN_VERARBEITEN
+
+            # sequenzierungsdaten am 15.1. können nach 1.2. nicht genutzt werden
+
+            # Fall 2
+            # v1 1.6.d am 1.1. prosp einwilligung MDAT_ERHEBEN,
+            # v2 1.7.2 am 1.2. prosp einwilligung MDAT_ERHEBEN nicht abgefragt MDAT_RETROSPEKTIV_SPEICHERN_VERARBEITEN
+            #  sequenzierungsdaten am 15.1. können nach 1.2. genutzt werden
+
+
             if prosp_use:
                 # Note that we assume that even in the case of a partial withdrawal, a withdrawal of MDAT_ERHEBEN
                 # would always go with one for MDAT_WISSENSCHAFTLICH_NUTZEN_EU_DSGVO_NIVEAU.
                 # TODO: Confirm this assumption with the task force.
-                return True, ""
-        expl += "Prospective collection and use not permitted of data. Therefore checking retrospective use."
-        # If data could be covered retrospectively:
-        for code2consent, version_is_1_7_2 in reversed(
-            list(zip(sorted_codes_for_use[idx_before_data + 1 :], sorted_versions[idx_before_data + 1 :]))
-        ):
-            if ResearchConsentCodes.MDAT_WISSENSCHAFTLICH_NUTZEN_EU_DSGVO_NIVEAU in code2consent:
-                if not code2consent[ResearchConsentCodes.MDAT_WISSENSCHAFTLICH_NUTZEN_EU_DSGVO_NIVEAU]:
-                    expl += "Recent consent with deny."
-                    return False, expl
-            elif not code2consent.get(ResearchConsentCodes.PATDAT_ERHEBEN_SPEICHERN_NUTZEN, False):
-                expl += "Recent consent without permit."
-                return False, expl
+                return True, None  # TODO: Consider also giving reasons for permission (in this case prospective data collection)
 
-            if code2consent.get(DataCollectionConsentCodes.MDAT_RETROSPEKTIV_SPEICHERN_VERARBEITEN, False):
-                return True, None
-        expl += "No retrospective use permitted."
-        return False, expl
+        # If data could be covered retrospectively in last consent:
+        if idx_before_data >= len(sorted_codes_for_use) - 1:
+            return False, expl + "All consents are before data collection but do not permit research use for relevant data and use periods."
+        code2consent, version_is_1_7_2 = list(reversed(
+            list(zip(sorted_codes_for_use[idx_before_data + 1 :], sorted_versions[idx_before_data + 1 :]))
+        ))[-1]
+        if not version_is_1_7_2:
+            return False, expl + "\nNo question for retrspective use."
+        if ResearchConsentCodes.MDAT_WISSENSCHAFTLICH_NUTZEN_EU_DSGVO_NIVEAU in code2consent:
+            if not code2consent[ResearchConsentCodes.MDAT_WISSENSCHAFTLICH_NUTZEN_EU_DSGVO_NIVEAU]:
+                return False, "\n No Research use denied in last version."
+        elif not code2consent.get(ResearchConsentCodes.PATDAT_ERHEBEN_SPEICHERN_NUTZEN, False):
+            return False, "\n No Research use permitted in last version."
+        if code2consent.get(DataCollectionConsentCodes.MDAT_RETROSPEKTIV_SPEICHERN_VERARBEITEN, False):
+            return True, None  # TODO: Consider also giving reasons for permission (in this case retrospective use)
+        return False, "\n Retrospective use not permitted in last version."
+
 
 
 def _why_not_a_consent(scope: dict) -> str:
@@ -1416,7 +1462,8 @@ class Donor(StrictBaseModel):
                 presented_before_cutoff = (research_consent.presentation_date is not None) and (
                     research_consent.presentation_date <= date(year=2025, month=6, day=15)
                 )
-                consents_to_research = ResearchConsent.consents_to_research([research_consent], date.today())
+                consents_to_research = ResearchConsent.consents_to_research(
+                    [research_consent], date.today(), date(year=2025, month=6, day=15))[0]
                 if presented_before_cutoff and consents_to_research:
                     mv_consent_exempt = True
 
@@ -1533,7 +1580,7 @@ class GrzSubmissionMetadata(StrictBaseModel):
         reasons = [
             f"donors[{index}] ({donor.relation}): {reason}"
             for index, donor in enumerate(self.donors)
-            if (reason := donor.explain_no_research_consent(date)) is not None
+            if (reason := donor.explain_no_research_consent(date, date)) is not None
         ]
         return "; ".join(reasons) or None
 
