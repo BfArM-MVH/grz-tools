@@ -14,7 +14,7 @@ Please also refer to the individual package READMEs for any package-specific dev
 The simplest way to set up a development environment is to setup a conda environment with these dependencies: You can use either `conda`, `mamba` or `micromamba` for this, e.g.:
 
 ```bash
-mamba env create -n grz-tools -f environment-dev.yaml
+mamba env create -n grz-tools -f environment-dev.yml
 mamba activate grz-tools
 ```
 

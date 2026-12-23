@@ -462,6 +462,20 @@ BROAD_CONSENT_DOCUMENT_OIDS: dict[str, tuple[ConsentDocumentKind, BroadConsentVe
     "2.16.840.1.113883.3.1937.777.24.2.4048": (ConsentDocumentKind.ADDITIONAL_MODULE, None),
 }
 
+
+# Consents of minors that should be considered, but are not legally binding.
+_NOT_LEGALLY_BINDING_DOCUMENT_OIDS: set[str] = {
+    "2.16.840.1.113883.3.1937.777.24.2.3543",  # filled out by minors aged 7 to 11
+    "2.16.840.1.113883.3.1937.777.24.2.3544",  # filled out by minors aged 12 to 17
+}
+
+# Every legally binding document of a broad consent version. The generic broad consent OID and the
+# additional modules belong to no version, so they are not relevant.
+RELEVANT_CONSENT_DOCUMENT_OIDS: set[str] = {
+    oid for oid, (_kind, version) in BROAD_CONSENT_DOCUMENT_OIDS.items() if version is not None
+} - _NOT_LEGALLY_BINDING_DOCUMENT_OIDS
+
+
 _OID_URI_PREFIX = "urn:oid:"
 
 

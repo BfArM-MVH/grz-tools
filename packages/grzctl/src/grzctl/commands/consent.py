@@ -31,29 +31,27 @@ def consent(submission_dir, output_json, show_details, date):
     or 2.16.840.1.113883.3.1937.777.24.5.3.8
     """
     metadata = SubmissionMetadata(Path(submission_dir) / "metadata" / "metadata.json").content
-
     date = (
         datetime.datetime.combine(datetime.date.today(), datetime.time.min)
         if date is None
         else datetime.datetime.fromisoformat(date)
     )
 
-    consents = _gather_consent_information(metadata, date)
-    overall_consent = metadata.consents_to_research(date)
+    consents = {donor.donor_pseudonym: donor.consents_to_research(date, data_date) for donor in metadata.donors}
+    overall_consent = all([permission[0] for permission in consents.values()])
 
     match output_json, show_details:
         case True, True:
-            json.dump(consents, sys.stdout)
+            json.dump({k: v[0] for k, v in consents.items()}, sys.stdout)
         case True, False:
             json.dump(overall_consent, sys.stdout)
         case False, True:
-            reasons = {donor.donor_pseudonym: donor.explain_no_research_consent(date) for donor in metadata.donors}
-            _print_rich_table(consents, reasons)
+            _print_rich_table(consents)
         case False, False:
             click.echo(str(overall_consent).lower())
 
 
-def _print_rich_table(consents: dict[str, bool], reasons: dict[str, str | None]):
+def _print_rich_table(consents: dict[str, tuple[bool, str | None]]):
     console = rich.console.Console()
     table = rich.table.Table()
     table.add_column("Donor", no_wrap=True)
@@ -61,21 +59,13 @@ def _print_rich_table(consents: dict[str, bool], reasons: dict[str, str | None])
     table.add_column("Reason")
     for donor_pseudonym, consent_value in consents.items():
         research_consent = rich.text.Text(
-            "True" if consent_value else "False",
-            style="green" if consent_value else "red",
+            "True" if consent_value[0] else "False",
+            style="green" if consent_value[0] else "red",
         )
         table.add_row(
             donor_pseudonym,
             research_consent,
             # Text keeps the brackets of researchConsents[0] from being read as markup
-            rich.text.Text(reasons[donor_pseudonym] or ""),
+            rich.text.Text(consent_value[1] or ""),
         )
     console.print(table)
-
-
-def _gather_consent_information(metadata: GrzSubmissionMetadata, date: datetime.datetime) -> dict[str, bool]:
-    consents = {donor.donor_pseudonym: False for donor in metadata.donors}
-    for donor in metadata.donors:
-        consents[donor.donor_pseudonym] = donor.consents_to_research(date)
-
-    return consents
