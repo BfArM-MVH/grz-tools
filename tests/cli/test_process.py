@@ -463,7 +463,7 @@ class TestProcessValidationFailure:
     ):
         """A FASTQ file that fails format validation must fail the run and reach no archive."""
         submission_id = "260914050_2024-07-15_c64603a7"
-        read1 = "aaaaaaaa00000000aaaaaaaa00000000aaaaaaaa00000000aaaaaaaa00000000_blood_normal.read1.fastq.gz"
+        read1 = "donor_1_blood_normal.read1.fastq.gz"
         upload_submission_to_inbox(s3_buckets["inbox"], submission_id)
 
         # replace read1 with a FASTQ whose only record lacks its quality line
@@ -758,7 +758,7 @@ class TestProcessS3Failure:
     """grzctl process fails when it cannot read a file from the inbox or write it to the interrogation bucket."""
 
     SUBMISSION_ID = "260914050_2024-07-15_c64603a7"
-    VCF = "aaaaaaaa00000000aaaaaaaa00000000aaaaaaaa00000000aaaaaaaa00000000_blood_normal.vcf"
+    VCF = "donor_1_blood_normal.vcf"
 
     def test_missing_inbox_file_fails_processing(
         self,
@@ -910,7 +910,7 @@ class TestProcessDetailedQc:
     ):
         """A file that the QC pass cannot download fails the run, as a failure in the main pass does."""
         sid = self.SUBMISSION_ID
-        vcf_key = f"{sid}/files/aaaaaaaa00000000aaaaaaaa00000000aaaaaaaa00000000aaaaaaaa00000000_blood_normal.vcf.c4gh"
+        vcf_key = f"{sid}/files/donor_1_blood_normal.vcf.c4gh"
         _upload_initial_submission_to_inbox(s3_buckets["inbox"], sid)
 
         # guess "not selected", so that only the QC pass writes local copies, then decide "selected"
@@ -1305,9 +1305,9 @@ class TestProcessRerun:
     """
 
     SUBMISSION_ID = "260914050_2024-07-15_c64603a7"
-    VCF = "aaaaaaaa00000000aaaaaaaa00000000aaaaaaaa00000000aaaaaaaa00000000_blood_normal.vcf"
-    READ1 = "aaaaaaaa00000000aaaaaaaa00000000aaaaaaaa00000000aaaaaaaa00000000_blood_normal.read1.fastq.gz"
-    READ2 = "aaaaaaaa00000000aaaaaaaa00000000aaaaaaaa00000000aaaaaaaa00000000_blood_normal.read2.fastq.gz"
+    VCF = "donor_1_blood_normal.vcf"
+    READ1 = "donor_1_blood_normal.read1.fastq.gz"
+    READ2 = "donor_1_blood_normal.read2.fastq.gz"
 
     @pytest.mark.parametrize("staged", [True, False], ids=["staged", "not-staged"])
     @pytest.mark.parametrize("on_local_storage", [True, False], ids=["on-local-storage", "not-on-local-storage"])
@@ -2553,7 +2553,7 @@ class TestProcessAbort:
     """A panic fails its file like any error; an interrupt starts no queued file, and a second one stops the running files."""
 
     SUBMISSION_ID = "260914050_2024-07-15_c64603a7"
-    VCF = "aaaaaaaa00000000aaaaaaaa00000000aaaaaaaa00000000aaaaaaaa00000000_blood_normal.vcf"
+    VCF = "donor_1_blood_normal.vcf"
 
     def test_a_panic_fails_the_run_and_cleans_up(
         self, s3_buckets, temp_process_config_file_path, process_config_content, working_dir_path, monkeypatch
