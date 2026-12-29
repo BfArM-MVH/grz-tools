@@ -16,7 +16,6 @@ import click
 import requests
 import sqlalchemy as sa
 from grz_common.transfer import UploadTiming
-from grz_db.models.author import Author
 from grz_db.models.submission import (
     ChangeRequestEnum,
     ChangeRequestLog,
@@ -36,13 +35,9 @@ from sqlmodel import Session, select
 from .. import __version__
 from ..commands import grzctl_configuration
 from ..models.config import GrzctlConfig
+from .db.cli import get_submission_db_instance
 
 log = logging.getLogger(__name__)
-
-
-def get_submission_db_instance(db_url: str, author: Author | None = None) -> SubmissionDb:
-    """Creates and returns an instance of SubmissionDb."""
-    return SubmissionDb(db_url=db_url, author=author)
 
 
 @click.group()
@@ -698,28 +693,31 @@ def _monitoring_payload(
     in a later increment instead of getting lost:
 
     - ``submissions``: non-test submissions uploaded by then. An LE was active in a month if this grew.
-    - ``cases``: initial submissions that passed basic QC and had their Prüfbericht submitted (state
-      Reported) by then. An unset QC flag counts if the submission was archived, since ``grzctl validate``
-      has only set it from 2026-07 on and a failed submission is not archived. Follow-up, addition and
-      correction submissions belong to a case already counted, and a rejected initial submission is no
-      case. The database allows a case only one initial submission with the flag set, so this counts
-      cases, not submissions; for an unset flag, which that index does not cover, it assumes that a case
-      has no second archived initial submission.
+    - ``cases``: initial submissions that passed basic QC and were archived (state Archived, or Processed
+      from ``grzctl process``) or had their Prüfbericht submitted (state Reported) by then. An unset QC
+      flag counts only if the submission was archived, since ``grzctl validate`` has only set it from
+      2026-07 on and a failed submission is not archived. Follow-up, addition and correction submissions
+      belong to a case already counted, and a rejected initial submission is no case. The
+      database allows a case only one initial submission with the flag set, so this counts cases, not
+      submissions; for an unset flag, which that index does not cover, it assumes that a case has no
+      second archived initial submission.
     - ``cases_with_size`` and ``case_bytes``: how many of those initial submissions have a known size,
       and their total size. The sheet divides the one by the other.
-    - ``archived`` and ``archived_with_size``: the LE's archived submissions that were neither deleted
-      nor transferred to another GRZ, and how many of them have a known size. A missing size is no size
-      of 0, so the sheet can tell the volume below is incomplete.
+    - ``archived`` and ``archived_with_size``: the LE's archived submissions (state Archived, or
+      Processed from ``grzctl process``) that were neither deleted nor transferred to another GRZ, and
+      how many of them have a known size. A missing size is no size of 0, so the sheet can tell the
+      volume below is incomplete.
     - ``archived_bytes_consented``, ``archived_bytes_non_consented`` and
       ``archived_bytes_consent_unknown``: their total known size by research consent. Metadata without
       a research consent is stored as ``False``, so it is non-consented, as in ``grzctl archive``.
       Unknown means the database holds no value.
     - ``timed_uploads``, ``timed_upload_bytes`` and ``timed_upload_seconds``: number, total size and
       total duration of the LE's non-test uploads with a known duration that finished by then, as
-      ``grzctl download`` recorded them (:attr:`Submission.upload_started_at`). A resumed upload and an
-      upload without the uploader's ``version`` marker have none: the first took longer than its last
-      run, and for the second a resumption cannot be detected (``upload_resumed`` is NULL). The sheet
-      divides the increments of the bytes by those of the seconds to get the mean upload speed.
+      ``grzctl download`` or ``grzctl process`` recorded them (:attr:`Submission.upload_started_at`).
+      A resumed upload and an upload without the uploader's ``version`` marker have none: the first
+      took longer than its last run, and for the second a resumption cannot be detected
+      (``upload_resumed`` is NULL). The sheet divides the increments of the bytes by those of the
+      seconds to get the mean upload speed.
 
     Of the month alone, because they cannot be accumulated:
 
@@ -739,7 +737,11 @@ def _monitoring_payload(
         return sa.exists().where(log.submission_id == Submission.id, column == kind, log.timestamp < cutoff)
 
     reported = logged(SubmissionStateLog, SubmissionStateLog.state, SubmissionStateEnum.REPORTED)
-    archived = logged(SubmissionStateLog, SubmissionStateLog.state, SubmissionStateEnum.ARCHIVED)
+    # ``grzctl process`` records Processed once it has archived a submission, instead of Archived
+    archived = sa.or_(
+        logged(SubmissionStateLog, SubmissionStateLog.state, SubmissionStateEnum.ARCHIVED),
+        logged(SubmissionStateLog, SubmissionStateLog.state, SubmissionStateEnum.PROCESSED),
+    )
     # a deleted submission is gone, a transferred one is held by another GRZ: neither is archived here anymore
     gone = sa.or_(
         logged(ChangeRequestLog, ChangeRequestLog.change, ChangeRequestEnum.DELETE),
@@ -765,7 +767,7 @@ def _monitoring_payload(
                 # an unset flag (set by ``grzctl validate`` only from 2026-07 on) counts once archived:
                 # a submission that failed QC is not archived
                 sa.or_(Submission.basic_qc_passed.is_(True), sa.and_(Submission.basic_qc_passed.is_(None), archived)),  # type: ignore[union-attr]
-                reported,
+                sa.or_(archived, reported),
             )
             .group_by(Submission.submitter_id)
         ).all()

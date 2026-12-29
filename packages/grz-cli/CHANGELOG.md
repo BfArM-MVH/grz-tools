@@ -1,5 +1,15 @@
 # Changelog
 
+## [3.0.4](https://github.com/BfArM-MVH/grz-tools/compare/grz-cli-v3.0.3...grz-cli-v3.0.4) (2026-12-09)
+
+
+### Bug Fixes
+
+* **grz-cli,grzctl:** require grz-common 4.2 and grz-db 4.2 ([#733](https://github.com/BfArM-MVH/grz-tools/issues/733)) ([6f06c0b](https://github.com/BfArM-MVH/grz-tools/commit/6f06c0b3a7870fd70ab8022b05094dfb056f6f2d))
+* **grz-cli:** draw the progress bars with block characters ([6f06c0b](https://github.com/BfArM-MVH/grz-tools/commit/6f06c0b3a7870fd70ab8022b05094dfb056f6f2d))
+* **grz-cli:** record a grz-check read error of a file as a failed ([6f06c0b](https://github.com/BfArM-MVH/grz-tools/commit/6f06c0b3a7870fd70ab8022b05094dfb056f6f2d))
+* **grz-cli:** upload through grz-common's S3MultipartUploader ([6f06c0b](https://github.com/BfArM-MVH/grz-tools/commit/6f06c0b3a7870fd70ab8022b05094dfb056f6f2d))
+
 ## [3.0.3](https://github.com/BfArM-MVH/grz-tools/compare/grz-cli-v3.0.2...grz-cli-v3.0.3) (2026-11-10)
 
 

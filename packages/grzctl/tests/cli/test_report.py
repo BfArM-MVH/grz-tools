@@ -614,6 +614,58 @@ def test_quarterly_qc_includes_passing_submission_with_deviation(migrated_databa
     assert overview_rows[0][10] == "0"  # number_of_failed_qcs
 
 
+@pytest.mark.parametrize(
+    ("submission_type", "basic_qc_passed", "state", "cases"),
+    [
+        # archived or reported, either is enough; ``grzctl process`` records Processed instead of Archived
+        ("initial", "yes", "Archived", 1),
+        ("initial", "yes", "Processed", 1),
+        ("initial", "yes", "Reported", 1),
+        ("initial", "yes", "Validated", 0),
+        # an unset QC flag counts only once archived
+        ("initial", None, "Archived", 1),
+        ("initial", None, "Reported", 0),
+        # neither state makes up for a failed basic QC or another submission type
+        ("initial", "no", "Archived", 0),
+        ("initial", "no", "Reported", 0),
+        ("followup", "yes", "Archived", 0),
+        ("test", "yes", "Archived", 0),
+    ],
+)
+def test_monitoring_case_criteria(
+    migrated_database_config_path: Path,
+    tmp_path: Path,
+    submission_type: str,
+    basic_qc_passed: str | None,
+    state: str,
+    cases: int,
+):
+    """A case is a real initial submission that passed basic QC and was archived or reported."""
+    runner = CliRunner()
+    cli = grzctl.cli.build_cli()
+    common = ["--config", str(migrated_database_config_path)]
+
+    metadata_raw = json.loads(TEST_METADATA_PATH.read_text())
+    metadata_raw["submission"]["submissionType"] = submission_type
+    submission_id = GrzSubmissionMetadata.model_validate(metadata_raw).submission_id
+    metadata_path = tmp_path / "metadata.json"
+    metadata_path.write_text(json.dumps(metadata_raw))
+    submission = ["db", "submission"]
+    today = datetime.now(UTC).date().isoformat()
+    for args in (
+        ["add", submission_id],
+        ["populate", "--no-confirm", "--submission-date", today, submission_id, str(metadata_path)],
+        *([["modify", submission_id, "basic_qc_passed", basic_qc_passed]] if basic_qc_passed else []),
+        ["update", submission_id, state],
+    ):
+        result = runner.invoke(cli, [*common, *submission, *args])
+        assert result.exit_code == 0, result.output
+
+    result = runner.invoke(cli, [*common, "report", "monitoring"], catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    assert sum(row["cases"] for row in json.loads(result.stdout)[1]["rows"]) == cases
+
+
 def test_monitoring(migrated_database_config_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """The monitoring report counts cases per LE and sends them to the intake."""
     runner = CliRunner()
@@ -636,10 +688,11 @@ def test_monitoring(migrated_database_config_path: Path, tmp_path: Path, monkeyp
     followup_id = GrzSubmissionMetadata.model_validate(followup_raw).submission_id
     submission_id = metadata.submission_id
     assert len({rejected_id, followup_id, submission_id}) == 3
-    for name, raw, sid, qc in (
-        ("metadata", metadata_raw, submission_id, "yes"),
-        ("rejected", rejected_raw, rejected_id, "no"),
-        ("followup", followup_raw, followup_id, "yes"),
+    # the follow-up went through ``grzctl process``, which records Processed instead of Archived
+    for name, raw, sid, qc, archived in (
+        ("metadata", metadata_raw, submission_id, "yes", "Archived"),
+        ("rejected", rejected_raw, rejected_id, "no", None),
+        ("followup", followup_raw, followup_id, "yes", "Processed"),
     ):
         metadata_path = tmp_path / f"{name}.json"
         metadata_path.write_text(json.dumps(raw))
@@ -656,7 +709,7 @@ def test_monitoring(migrated_database_config_path: Path, tmp_path: Path, monkeyp
                 str(metadata_path),
             ],
             ["db", "submission", "modify", sid, "basic_qc_passed", qc],
-            *([["db", "submission", "update", sid, "Archived"]] if qc == "yes" else []),
+            *([["db", "submission", "update", sid, archived]] if archived else []),
             ["db", "submission", "update", sid, "Reported"],
         ):
             result = runner.invoke(cli, [*common, *args])
@@ -713,7 +766,7 @@ def test_monitoring(migrated_database_config_path: Path, tmp_path: Path, monkeyp
         1,
         size,
     )
-    # the case and its follow-up are archived, the rejected one is not
+    # the case and its follow-up are archived (by ``grzctl archive`` and by ``grzctl process``), the rejected one is not
     assert (present["archived"], present["archived_with_size"]) == (2, 2)
     assert present["archived_bytes_consented"] + present["archived_bytes_non_consented"] == 2 * size
     assert present["archived_bytes_consent_unknown"] == 0
